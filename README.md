@@ -88,7 +88,17 @@ curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy/pub
 
 ### 让手机和朋友通过域名访问
 
-将子域名的 A 记录指向服务器公网 IPv4。如果配置了 AAAA 记录，也要指向同一服务可达的 IPv6 地址。在云安全组和主机防火墙放行 TCP 80、443。应用端口 8787 保持回环监听。对于新服务器，可按官方稳定版步骤安装 Caddy。[Caddy 安装文档](https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
+将子域名的 A 记录指向服务器公网 IPv4，在云安全组和主机防火墙放行 TCP 80、443。
+
+**已有 Nginx 的 VPS** 可以在 root 终端执行以下命令，把示例域名换成自己的子域名。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy/public-ip.sh | sh -s -- --domain trade.example.com
+```
+
+此模式适用于已有 IPv4 HTTP 和 HTTPS 站点的 Nginx。脚本新增这个域名的站点配置，申请证书并将 HTTPS 请求转发给 `127.0.0.1:8787`。在 Debian 或 Ubuntu 上会按需安装 Certbot，并启用发行版提供的 `certbot.timer`。签发使用 Let's Encrypt 服务条款和无邮箱注册模式，续期后会平滑重载 Nginx。请持续开放 80 供证书验证，在显示「HTTPS 已就绪」后访问命令打印的网址。[Certbot Webroot 说明](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot)
+
+**新服务器使用 Caddy** 时，可按官方步骤安装稳定版。如果配置了 AAAA 记录，应确保 IPv6 也能访问同一站点。[Caddy 安装文档](https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
 
 在服务器运行 `sudoedit /etc/caddy/Caddyfile`，为自己的域名添加下面的站点块，保留已有站点的配置。若已用 Nginx 或其他反向代理承载站点，直接在现有代理中将该域名转发到 `http://127.0.0.1:8787`，保留原始 Host 并传递 `X-Forwarded-Proto: https`。
 

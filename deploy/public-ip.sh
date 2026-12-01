@@ -1,5 +1,5 @@
 #!/bin/sh
-# Publish an existing EasyTrade installation at its public IPv4 address.
+# Publish an existing EasyTrade installation by IP or Nginx hostname.
 set -eu
 
 available() {
@@ -57,7 +57,7 @@ server {
 EOF
 }
 
-nginx_site_path() {
+nginx_site_dir() {
   # Use the last standard site include in the main configuration. An existing
   # default vhost should retain precedence over the new literal-IP vhost.
   awk '
@@ -76,7 +76,7 @@ nginx_site_path() {
         dir = path
       }
     }
-    END { if (dir) print dir "/zzzz-easytrade-public-ip.conf" }
+    END { if (dir) print dir }
   ' "$1"
 }
 
@@ -86,30 +86,38 @@ nginx_route() {
 }
 
 enable_nginx_site() {
+  write_nginx_site > "$work/site.conf"
+  activate_nginx_site zzzz-easytrade-public-ip.conf "$ip" ip_site_ready
+}
+
+ip_site_ready() {
+  marker=easytrade-$ip-$port
+  [ "$(nginx_route "$ip" || :)" = "$marker" ] &&
+    [ "$(nginx_route easytrade-check.invalid || :)" != "$marker" ]
+}
+
+activate_nginx_site() {
   nginx -T > "$work/nginx.dump" || return 1
-  site=$(nginx_site_path "$work/nginx.dump")
-  if [ -z "$site" ] || [ ! -d "${site%/*}" ]; then
+  site_dir=$(nginx_site_dir "$work/nginx.dump")
+  if [ -z "$site_dir" ] || [ ! -d "$site_dir" ]; then
     echo '未找到现有 Nginx 的站点配置目录。请检查 nginx.conf 中的站点 include。' >&2
     return 1
   fi
-  write_nginx_site > "$work/ip-site"
+  site=$site_dir/$1
   site_added=no
-  if [ -L "$site" ] || { [ -e "$site" ] && ! cmp -s "$work/ip-site" "$site"; }; then
+  if [ -L "$site" ] || { [ -e "$site" ] && ! cmp -s "$work/site.conf" "$site"; }; then
     echo "站点配置 $site 已存在且不匹配，请检查后重试。" >&2
     return 1
   elif [ ! -e "$site" ]; then
     # Create exclusively even if another tool writes a site after our check.
-    (set -C; umask 022; cat "$work/ip-site" > "$site") || return 1
+    (set -C; umask 022; cat "$work/site.conf" > "$site") || return 1
     site_added=yes
   fi
-  if nginx -t > "$work/nginx-check" 2>&1 && ! grep -F "conflicting server name \"$ip\"" "$work/nginx-check" >/dev/null; then
-    marker=easytrade-$ip-$port
-    if { [ "$site_added" = no ] && [ "$(nginx_route "$ip" || :)" = "$marker" ]; } || nginx -s reload; then
+  if nginx -t > "$work/nginx-check" 2>&1 && ! grep -F "conflicting server name \"$2\"" "$work/nginx-check" >/dev/null; then
+    if [ "$site_added" = no ] && "$3"; then return 0; fi
+    if nginx -s reload; then
       for attempt in 1 2 3 4 5; do
-        if [ "$(nginx_route "$ip" || :)" = "$marker" ]; then
-          if [ "$(nginx_route easytrade-check.invalid || :)" != "$marker" ]; then return 0; fi
-          break
-        fi
+        if "$3"; then return 0; fi
         sleep 1
       done
     fi
@@ -119,13 +127,95 @@ enable_nginx_site() {
     rm -f "$site"
     nginx -t && nginx -s reload || return 1
   fi
-  echo 'Nginx 未能单独匹配这个 IP 的 HTTP 请求。请检查已有 IP 站点或默认站点配置。' >&2
+  echo "Nginx 站点 $2 验证失败，请检查已有的同名站点和默认站点配置。" >&2
   return 1
+}
+
+domain_http_ready() {
+  path=/.well-known/acme-challenge/${probe##*/}
+  [ "$(curl --noproxy '*' -fsS --max-time 3 -H "Host: $domain" "http://127.0.0.1$path" 2>/dev/null)" = "${probe##*/}" ] &&
+    [ "$(curl --noproxy '*' -fsS --max-time 3 -H 'Host: easytrade-check.invalid' "http://127.0.0.1$path" 2>/dev/null)" != "${probe##*/}" ]
+}
+
+domain_https_ready() {
+  [ "$(curl --noproxy '*' -fsS --max-time 4 --resolve "$domain:443:127.0.0.1" "https://$domain/api/config" 2>/dev/null)" = '{"demo":false}' ] &&
+    [ "$(default_certificate)" = "$original_default" ]
+}
+
+# Use only a digest of the default certificate to detect an unintended change
+# to an existing HTTPS site. The actual EasyTrade check uses normal TLS trust.
+default_certificate() {
+  timeout 4 openssl s_client -connect 127.0.0.1:443 -servername easytrade-check.invalid </dev/null 2>/dev/null |
+    openssl x509 -noout -fingerprint -sha256 2>/dev/null || :
+}
+
+publish_domain() {
+  domain=$1
+  if ! printf '%s\n' "$domain" | LC_ALL=C awk -F. '
+    NR != 1 || NF < 2 || length > 253 || $NF !~ /[a-z]/ { exit 1 }
+    { for (i=1; i<=NF; i++) if (length($i)>63 || $i !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) exit 1 }
+  '; then
+    echo '请传入小写的完整域名，例如 trade.example.com。' >&2; return 1
+  fi
+  nginx -t
+  if ! command -v certbot >/dev/null; then
+    command -v apt-get >/dev/null || { echo '请通过系统包管理器安装 certbot 后重试。' >&2; return 1; }
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends certbot
+  fi
+  work=$(mktemp -d)
+  webroot=/var/lib/easytrade-acme
+  install -d -m 0755 "$webroot/.well-known/acme-challenge"
+  probe=$(mktemp "$webroot/.well-known/acme-challenge/probe.XXXXXXXX")
+  trap 'rm -f "$probe"; rm -rf "$work"' EXIT
+  printf '%s' "${probe##*/}" > "$probe"
+  chmod 0644 "$probe"
+  # Use a bounded, unique basename for Nginx and Certbot on long hostnames.
+  key=$(printf '%s' "$domain" | sha256sum | cut -c1-20)
+  cert=easytrade-$key
+  cat > "$work/site.conf" <<EOF
+# EasyTrade HTTP validation for $domain
+server {
+    listen 80;
+    server_name $domain;
+    location ^~ /.well-known/acme-challenge/ {
+        root $webroot;
+        try_files \$uri =404;
+    }
+    location / { return 308 https://$domain\$request_uri; }
+}
+EOF
+  activate_nginx_site "zzzz-$cert-http.conf" "$domain" domain_http_ready
+  certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
+    --webroot -w "$webroot" --cert-name "$cert" -d "$domain" --keep-until-expiring \
+    --deploy-hook 'nginx -t && nginx -s reload' || {
+    echo '证书申请失败。请检查域名的公网 DNS 和入站 TCP 80 后重试。' >&2; return 1
+  }
+  cat > "$work/site.conf" <<EOF
+# EasyTrade HTTPS for $domain
+server {
+    listen 443 ssl;
+    server_name $domain;
+    ssl_certificate /etc/letsencrypt/live/$cert/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$cert/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+EOF
+  original_default=$(default_certificate)
+  activate_nginx_site "zzzz-$cert-https.conf" "$domain" domain_https_ready
+  if systemctl cat certbot.timer >/dev/null 2>&1; then systemctl enable --now certbot.timer; fi
+  printf 'HTTPS 已就绪。手机或电脑打开 https://%s/\n' "$domain"
 }
 
 main() {
   ip=${1:-}
-  if [ "$#" != 1 ] || ! printf '%s\n' "$ip" | awk -F. '
+  if [ "$ip" = --domain ]; then
+    [ "$#" = 2 ] || { echo '用法：--domain trade.example.com' >&2; return 1; }
+  elif [ "$#" != 1 ] || ! printf '%s\n' "$ip" | awk -F. '
     NR != 1 || NF != 4 { exit 1 }
     { for (i=1; i<=4; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i+0 > 255) exit 1 }
   '; then
@@ -140,9 +230,10 @@ main() {
     echo 'EasyTrade 正式服务尚未就绪，请先检查 systemctl status easytrade。' >&2
     return 1
   fi
-  command -v ss >/dev/null || { echo '请先安装 iproute2，再执行此命令。' >&2; return 1; }
   exec 9>/run/lock/easytrade-https-install.lock
   flock 9
+  if [ "$ip" = --domain ]; then publish_domain "$2"; return; fi
+  command -v ss >/dev/null || { echo '请先安装 iproute2，再执行此命令。' >&2; return 1; }
   unit=easytrade-https.service
   pid=$(systemctl show --property=MainPID --value "$unit" 2>/dev/null || true)
   pid=${pid:-0}
