@@ -66,6 +66,18 @@ sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytr
 
 应用默认监听 `127.0.0.1:8787`。需要 Alpaca 时，在 `/etc/easytrade.env` 写入服务端环境变量再重启服务。需要离线安装时，可下载对应架构的 [Linux 安装包](https://github.com/Lynkinnnn/easytrade/releases/latest)，解压后执行 `sudo sh install.sh`。
 
+### 直接用服务器 IP 访问
+
+已安装 EasyTrade 的 VPS 可以单独启用公网 HTTPS。把示例 IP 换成 VPS 的公网 IPv4，在 VPS 的 root 终端运行：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy/public-ip.sh | sh -s -- 203.0.113.10
+```
+
+云安全组和主机防火墙需允许入站 TCP 443；同时放行 80 可将手输的 HTTP 地址跳转到 HTTPS。看到「HTTPS 已就绪」后，在手机或电脑打开命令打印的地址，用已有个人登录码登录。日常访问无需 SSH。EasyTrade 更新继续使用原一键更新命令。
+
+入口通过独立的 `easytrade-https` 服务运行 Caddy，使用 Let's Encrypt 的短期 IP 证书并自动续期。默认在 443 验证 IP 并提供 HTTPS；若 443 已被其他服务占用且 80 与 8443 可用，则通过 80 验证 IP、在 8443 提供 HTTPS，此时放行 TCP 80、8443。证书验证通过后脚本才打印就绪地址。已有网站占用两个验证端口时，使用现有反向代理接入。要关闭该公网入口可执行 `sudo systemctl disable --now easytrade-https`。[Let's Encrypt IP 证书说明](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)
+
 ### 让手机和朋友通过域名访问
 
 将子域名的 A 记录指向服务器公网 IPv4。如果配置了 AAAA 记录，也要指向同一服务可达的 IPv6 地址。在云安全组和主机防火墙放行 TCP 80、443。应用端口 8787 保持回环监听。对于新服务器，可按官方稳定版步骤安装 Caddy。[Caddy 安装文档](https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
