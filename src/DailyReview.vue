@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import DecisionPanel from './DecisionPanel.vue'
 import MarketChart from './MarketChart.vue'
 import ZoneList from './ZoneList.vue'
 import MomentumPanel from './MomentumPanel.vue'
@@ -124,6 +125,7 @@ function step(offset: number) {
       review
       @expired="emit('expired')"
     />
+    <DecisionPanel :symbol="symbol" :day="day.Time" @expired="emit('expired')" />
     <PublicRecords :symbol="symbol" :before="sessionDate(day.Time)" />
   </div>
   <p v-else class="empty">等待更多已收盘日线。</p>

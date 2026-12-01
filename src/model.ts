@@ -39,8 +39,14 @@ export type IndicatorPoint = {
   Cross?: 'up' | 'down'
   Bias: keyof typeof biasLabel
 }
-export type ZoneEvent = 'enter' | 'above' | 'below'
+export type ZoneEvent = 'enter' | 'above' | 'below' | 'touch15' | 'reclaim' | 'support_lost' | 'breakout' | 'retest' | 'break_failed'
 export const zoneEventLabel: Record<ZoneEvent, string> = {
+  touch15: '15 分钟触及',
+  reclaim: '支撑收复',
+  support_lost: '支撑失效',
+  breakout: '压力突破',
+  retest: '回踩守住',
+  break_failed: '突破失败',
   enter: '进入观察区',
   above: '上穿区间上沿',
   below: '跌破区间下沿',

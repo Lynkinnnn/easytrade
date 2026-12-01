@@ -23,6 +23,7 @@ import (
 )
 
 type server struct {
+	decisions *decisionService
 	reference *referenceSource
 	market    *marketSource
 	db        *sql.DB
@@ -176,6 +177,26 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 	}
 	if path == "/api/session" && r.Method == "GET" {
 		jsonOut(w, u)
+		return nil
+	}
+	if path == "/api/decisions" && r.Method == http.MethodGet {
+		q := r.URL.Query()
+		sym := q.Get("symbol")
+		if _, _, ok := instrument(sym); !ok {
+			return bad("未知标的")
+		}
+		day := int64(0)
+		if q.Get("day") != "" {
+			day, err = strconv.ParseInt(q.Get("day"), 10, 64)
+			if err != nil || day <= 0 || day%86400 != 0 || day > tradingDay(time.Now()) {
+				return bad("交易日无效")
+			}
+		}
+		result, err := s.decisions.report(sym, day, q.Get("sample"), q.Get("segment"), time.Now())
+		if err != nil {
+			return err
+		}
+		jsonOut(w, result)
 		return nil
 	}
 	if path == "/api/reference" {
@@ -338,6 +359,8 @@ func main() {
 		return
 	}
 	s := &server{reference: newReferenceSource(db), market: configuredMarket(), db: db, demo: *demo}
+	s.decisions = newDecisionService(db, s.reference)
+	go s.decisions.monitor()
 	go s.reference.monitorSubscriptions()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

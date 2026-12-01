@@ -116,10 +116,12 @@ func (s *referenceSource) monitorSubscriptions() {
 
 // Embedding the zone keeps existing delivery snapshots readable.
 type savedZone struct {
+	Decision *decisionSignal `json:",omitempty"`
 	priceZone
 	Study *indicatorPoint `json:",omitempty"`
 }
 type levelAlert struct {
+	Decision     *decisionSignal `json:",omitempty"`
 	Study        *indicatorPoint `json:",omitempty"`
 	Zone         priceZone
 	ID, AsOf     int64
@@ -166,7 +168,7 @@ func readLevelInbox(db *sql.DB, user int64) (levelInbox, error) {
 			if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 				return err
 			}
-			a.Zone, a.Study = saved.priceZone, saved.Study
+			a.Zone, a.Study, a.Decision = saved.priceZone, saved.Study, saved.Decision
 			inbox.Alerts = append(inbox.Alerts, a)
 		}
 		return rows.Err()

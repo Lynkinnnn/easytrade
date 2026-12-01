@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import DecisionPanel from './DecisionPanel.vue'
+import type { Signal } from './decision'
 import MarketChart from './MarketChart.vue'
 import ZoneList from './ZoneList.vue'
 import DailyReview from './DailyReview.vue'
@@ -45,6 +47,7 @@ type ReferenceRow = {
 }
 type References = { Rows: Record<string, ReferenceRow>; Updating: boolean }
 type LevelAlert = {
+  Decision?: Signal
   Study?: IndicatorPoint
   ID: number
   Symbol: string
@@ -173,6 +176,7 @@ const alpacaStatuses: Record<string, string> = {
   empty: 'Alpaca 尚无成交',
   connected: 'Alpaca 已连接',
 }
+const decisionRevision = ref(0)
 const refreshing = ref(false)
 const refreshMessage = ref('')
 let disposed = false
@@ -282,6 +286,7 @@ async function refresh(manual = false) {
   if (disposed) return
   if (manual) {
     refreshMessage.value = refreshResult(previous)
+    decisionRevision.value++
     refreshing.value = false
   } else if (!refreshing.value) {
     refreshMessage.value = ''
@@ -305,6 +310,7 @@ onBeforeUnmount(() => {
           <a v-if="selected && !pausedLevels" href="#momentum"
             >看 {{ symbol }} 区间与动量</a
           >
+          <a href="#decision-panel">盘中判断与成绩单</a>
           <a href="#public-records">看公开操作与持仓</a>
         </div>
       </div>
@@ -407,7 +413,7 @@ onBeforeUnmount(() => {
             <ZoneList v-else :zones="activeZones" :quote="selected.Price" />
             <p class="basis">
               约每 5
-              分钟比较两次延时报价。进入区间、上穿上沿或跌破下沿时提醒，跳过整个区间只记录越过的边界。
+              分钟比较一次延时报价，记录进入或越过区间的提醒。支撑收复、突破回踩等确认提醒使用已收盘的 15 分钟线。
             </p>
             <p v-if="inboxError" role="alert" class="down">{{ inboxError }}</p>
           </section>
@@ -429,6 +435,7 @@ onBeforeUnmount(() => {
             }}
           </p>
         </div>
+        <DecisionPanel v-if="!review" :key="symbol" :symbol="symbol" :revision="decisionRevision" @expired="emit('expired')" />
         <div class="chartfoot">
           <span>图表 · TradingView Lightweight Charts™</span
           ><a :href="official" target="_blank" rel="noopener noreferrer"
@@ -504,6 +511,7 @@ onBeforeUnmount(() => {
               {{ a.Zone.Source }} · 报价 {{ price(a.Price) }}</span
             >
             <small>{{ a.Zone.Note }}</small>
+            <small v-if="a.Decision">已收盘 15 分钟线 · {{a.Decision.EventClass}} · {{a.Decision.Factors.VolumeSymbol}} 量比 {{a.Decision.Factors.RVOL?.toFixed(2)??'—'}} · {{(a.Decision.Events??[]).map(e=>e.TimeET+' ET '+e.Name).join('、')}}</small>
             <small v-if="a.Study"
               >触发时可见的日线 · {{ sessionDate(a.Study.Day) }} ·
               {{ biasLabel[a.Study.Bias]
