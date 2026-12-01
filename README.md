@@ -40,56 +40,33 @@ go run . -db data/private.db
 
 服务默认监听回环地址。「市场行情」底部的「我的站内提醒」显示当前账号的投递记录。
 
-## 部署到 Linux 服务器
+## 一键安装与更新
 
-以下步骤面向使用 systemd 的 Ubuntu / Debian 云服务器，按 1 核、1 GB 内存、10 GB 硬盘准备。前端和 Go 程序在开发电脑上编译。服务器运行预编译程序，账号、行情缓存和订阅保存在 SQLite 中。
-
-### 1. 在 Mac 上选择安装包并上传
-
-将示例地址换成自己的 SSH 用户和公网 IP。在项目目录运行：
+在有 systemd 的 Ubuntu / Debian 服务器终端执行同一条命令即可安装或更新。服务器需能访问 GitHub，通过 root 或可使用 sudo 的账号操作。
 
 ```sh
-server=ubuntu@203.0.113.10
-ssh "$server" uname -m
+curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy.sh | sh
 ```
 
-输出 `x86_64` 选 `amd64`，输出 `aarch64` 或 `arm64` 选 `arm64`。现成安装包在项目的 `release/` 目录。首次从源码打包时，在安装了 Node.js 20+、npm、Go 1.24+ 的开发电脑执行 `npm ci`，再执行 `sh deploy/package.sh amd64` 或 `sh deploy/package.sh arm64`。
+也可以从自己的 Mac 安装并直接访问。将 `ubuntu@你的服务器IP` 换成自己的 SSH 地址：
 
 ```sh
-arch=amd64
-scp "release/easytrade-linux-$arch.tar.gz" "${server}:easytrade.tar.gz"
-ssh "$server"
+curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy.sh | sh -s -- ubuntu@你的服务器IP
 ```
 
-### 2. 在服务器上安装并创建个人登录码
+从 Mac 运行时，命令会同时建立 SSH 隧道。看到就绪提示后打开 [EasyTrade](http://127.0.0.1:18787)，保持终端开启。再次使用同一命令前，用 Ctrl+C 关闭旧隧道，服务器上的服务会继续运行。
 
-```sh
-unpack=$(mktemp -d "$HOME/easytrade-install.XXXXXXXX")
-tar -xzf "$HOME/easytrade.tar.gz" -C "$unpack"
-sudo sh "$unpack/install.sh"
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8787/api/config
-sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytrade.db -invite owner -name '维护者'
-```
+首次安装会按 CPU 选择 AMD64 或 ARM64 安装包，校验 SHA-256，启用开机启动并输出个人登录码，请保存。日常打开网页即可使用；发布新版后重新执行同一条命令即可更新。已经是相同版本且服务健康时直接返回，有新版本时切换程序并检查服务。账号、订阅和提醒记录保存在 `/var/lib/easytrade/easytrade.db`。首次使用旧版手工安装过的数据库时，继续使用原有维护者登录码。
 
-接口应返回 `{"demo":false}`。最后一条命令输出你的个人登录码，请保存到密码管理器。每位朋友创建独立账号：
+每位朋友可创建独立账号。在服务器运行：
 
 ```sh
 sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytrade.db -invite reader -name '朋友一'
 ```
 
-安装脚本创建专用系统用户，将程序和网页放在 `/opt/easytrade/`，启用开机启动。服务只监听 `127.0.0.1:8787`。默认腾讯行情需要服务器能通过 HTTPS 访问 `proxy.finance.qq.com`。如果需要 Alpaca，可用 `sudoedit /etc/easytrade.env` 写入 `APCA_API_KEY_ID=…`、`APCA_API_SECRET_KEY=…` 和 `EASYTRADE_ALPACA_FEED=iex`（每项一行），再执行 `sudo chmod 600 /etc/easytrade.env` 和 `sudo systemctl restart easytrade`。
+应用默认监听 `127.0.0.1:8787`。需要 Alpaca 时，在 `/etc/easytrade.env` 写入服务端环境变量再重启服务。需要离线安装时，可下载对应架构的 [Linux 安装包](https://github.com/Lynkinnnn/easytrade/releases/latest)，解压后执行 `sudo sh install.sh`。
 
-### 3. 先在自己的 Mac 上访问
-
-另开 Mac 终端，建立 SSH 隧道并保持窗口开启：
-
-```sh
-ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18787:127.0.0.1:8787 ubuntu@203.0.113.10
-```
-
-浏览器打开 [本地隧道入口](http://127.0.0.1:18787)，输入刚创建的登录码。首次登录后行情按需拉取，页面会显示各标的的行情时间。SSH 隧道使用 Mac 的 18787 端口，可以与本地开发预览共存。
-
-### 4. 让手机和朋友通过域名访问
+### 让手机和朋友通过域名访问
 
 将子域名的 A 记录指向服务器公网 IPv4。如果配置了 AAAA 记录，也要指向同一服务可达的 IPv6 地址。在云安全组和主机防火墙放行 TCP 80、443。应用端口 8787 保持回环监听。对于新服务器，可按官方稳定版步骤安装 Caddy。[Caddy 安装文档](https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
 
@@ -113,7 +90,7 @@ curl -fsS https://trade.example.com/api/config
 
 ### 更新、备份和查看日志
 
-发布新版时重新打包、上传，然后重复第 2 步的解压、安装和接口检查。日常更新复用原数据库和已有登录码。安装脚本将新版本放在 `/opt/easytrade/releases/`，再切换 `/opt/easytrade/current`。服务状态和最近日志可用以下命令查看：
+维护者在需要发布的提交上推送形如 `v1.2.3` 的新标签，GitHub Actions 会构建两种架构的安装包，验证安装和更新，再发布到 GitHub Releases。服务器执行一键命令后更新到最新发布版。安装脚本将新版本放在 `/opt/easytrade/releases/`，再切换 `/opt/easytrade/current`。服务状态和最近日志可用以下命令查看：
 
 ```sh
 systemctl status easytrade --no-pager

@@ -1,0 +1,59 @@
+name: Publish Linux installer
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Build and check the release
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm ci
+          go test ./...
+          sh deploy/package.sh amd64
+          sh deploy/package.sh arm64
+          cd release
+          { echo "# $GITHUB_REF_NAME"; sha256sum easytrade-linux-*.tar.gz; } > SHA256SUMS
+      - name: Verify first install, repeat install, and upgrade on Linux
+        run: |
+          unpack=$(mktemp -d)
+          tar -xzf release/easytrade-linux-amd64.tar.gz -C "$unpack"
+          cd "$unpack"
+          sudo sh install.sh "$GITHUB_REF_NAME" > first-run.log
+          grep -q '首次登录码' first-run.log
+          pid=$(systemctl show easytrade --property=MainPID --value)
+          sudo sh install.sh "$GITHUB_REF_NAME" > repeat-run.log
+          grep -q '已是当前版本' repeat-run.log
+          if grep -q '首次登录码' repeat-run.log; then exit 1; fi
+          test "$pid" = "$(systemctl show easytrade --property=MainPID --value)"
+          # Change a static asset only in the test installation.
+          echo 'upgrade check' > dist/upgrade-check.txt
+          sudo sh install.sh test-upgrade > upgrade.log
+          test "$(curl -fsS http://127.0.0.1:8787/upgrade-check.txt)" = 'upgrade check'
+          if grep -q '首次登录码' upgrade.log; then exit 1; fi
+          python3 - <<'PY'
+          import json, urllib.request
+          from pathlib import Path
+          line = next(s for s in Path('first-run.log').read_text().splitlines() if s.startswith('首次登录码'))
+          code = line.split('：', 1)[1]
+          req = urllib.request.Request('http://127.0.0.1:8787/api/login',
+                                       data=json.dumps({'Code': code}).encode(),
+                                       headers={'Content-Type': 'application/json'})
+          with urllib.request.urlopen(req) as response:
+              assert response.status == 200
+          PY
+      - name: Publish installers and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/*.tar.gz release/SHA256SUMS --verify-tag --title "EasyTrade $GITHUB_REF_NAME" --generate-notes

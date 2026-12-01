@@ -272,6 +272,7 @@ func main() {
 	dist := flag.String("web", "dist", "web assets")
 	demo := flag.Bool("demo", false, "enable local demo profiles")
 	invite := flag.String("invite", "", "create a local account: owner or reader")
+	initOwner := flag.Bool("init-owner", false, "create the first private owner if none exists")
 	name := flag.String("name", "", "account display name")
 	noteFile := flag.String("zone-notes", "", "optional dated analyst zone editions (JSON)")
 	flag.Parse()
@@ -296,7 +297,13 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
-	if *invite != "" {
+	if *invite != "" || *initOwner {
+		if *initOwner {
+			if *invite != "" {
+				log.Fatal("use either -init-owner or -invite")
+			}
+			*invite, *name = "owner", "维护者"
+		}
 		if (*invite != "owner" && *invite != "reader") || strings.TrimSpace(*name) == "" {
 			log.Fatal("supply -invite owner|reader and -name")
 		}
@@ -304,10 +311,21 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if _, err = db.Exec("INSERT INTO users(name,role,invite) VALUES(?,?,?)", *name, *invite, digest(key)); err != nil {
+		stmt := "INSERT INTO users(name,role,invite) SELECT ?,?,?"
+		if *initOwner {
+			stmt += " WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='owner' AND invite IS NOT NULL)"
+		}
+		result, err := db.Exec(stmt, *name, *invite, digest(key))
+		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println(key)
+		count, err := result.RowsAffected()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if count > 0 {
+			fmt.Println(key)
+		}
 		return
 	}
 	s := &server{reference: newReferenceSource(db), market: configuredMarket(), db: db, demo: *demo}
