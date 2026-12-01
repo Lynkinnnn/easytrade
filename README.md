@@ -1,0 +1,136 @@
+# EasyTrade
+
+首页由本地打包的图表库绘制腾讯证券未复权日 K 线，同时列出 12 个标的的延时报价和美东行情时间。后端按需每五分钟批量更新，并把最近一次有效数据存入 SQLite。行情源中断时展示缓存并保留报价原始时间。外部日内图通过对应标的的 TradingView 链接打开。
+
+行情图用横向色带标出观察区间，上下两条边对应区间边界。SPX 和 TSLA 的首批手工标注来自用户提供的视野环球财经截图，观察期为美东日期 2026-12-01 至 2026-12-07。标注缺省有效期为自起始日起 7 个自然日，也可在 `zone_notes.json` 明确指定截止日期（含当天）。新版本从自己的起始日期接替旧版本。到期后自动采用当时可得的收盘日线测算区间。使用 `-zone-notes 文件路径` 启动服务即可载入该文件的全部版本。
+
+日线技术区间在收到新收盘数据后滚动重算，盘中用延时报价判断是否触及边界。行情页用服务端当前美东日期判断有效期，收盘后展示下一期计划。报价或基准日线落后超过 7 个自然日时暂停展示当前点位，行情和日线恢复后自动重算。提醒按触发所属交易日检查区间有效期和基准日线时效，历史复盘仍用所选交易日。
+
+没有对应日期的来源标注时，用最近 40 根已收盘日线寻找左右各两日确认的波段转折。按价格聚集，单组价差最多取近 14 日平均真实波幅的 0.8 倍，两侧各留 0.1 倍波幅。同一区间至少有两次相隔四个交易日的转折，两次记为中、三次及以上记为强，展示距基准收盘最近的四组。展开区间可以核对转折日期。行情不足时显示缺口。这些强弱描述历史转折次数。
+
+站内提醒按约五分钟一轮的延时报价，比较两次观察价相对区间的位置，记录进入、上穿上沿和跌破下沿。跨越整个区间时只记录越过的边界。每个账号对同一标的、区间与事件每天最多收到一次，订阅前及过期行情不补发。新提醒同时保存触发前一个交易日的动量指标，旧提醒保留原记录。
+
+「区间与日线动量」将当前价格对照最近观察区间。MACD 快线为 EMA12 减 EMA26，信号线取快线的 9 期 EMA，柱值为两线之差。RSI14 采用 Wilder 平滑，EMA20 用于标记均线与观察区间的重叠。各 EMA 从窗口首个完整周期的算术平均值起算。柱值为正且 RSI 高于 50 标为偏强，柱值为负且 RSI 低于 50 标为偏弱。价格触发提醒时会保留指标方向分歧的情况。完整判断至少需要 34 根已收盘日线，历史复盘用复盘日前一次收盘的指标与所选日实际收盘作对照。
+
+「公开操作与持仓」按标的显示人工核实的本人原文、SEC Form 4 和 13F 记录。维护位置为 `src/publicRecords.ts`。每条保留披露日期、记录类型、来源链接和已知交易或持仓日期。复盘仅展示披露日在所选交易日之前的资料。期权持仓与自动披露采集尚未接入。
+
+可选 Alpaca 最新成交。将 `APCA_API_KEY_ID` 和 `APCA_API_SECRET_KEY` 设为服务端环境变量，按账户权限设置 `EASYTRADE_ALPACA_FEED=iex` 或 `sip`，重启生效。列表在 Alpaca 的成交时间较新时显示其来源和价格。现金指数使用腾讯指数报价。日线图及图头报价始终标明腾讯来源。[Alpaca 行情说明](https://docs.alpaca.markets/us/docs/market-data-faq)
+
+「历史复盘」按所选交易日之前已收盘的日线或当时已收录的资料复原观察区间，并列出当天的收盘相对位置和日线覆盖情况。日线无法确定区间内的成交顺序。
+
+## 本地运行
+
+当前工作区已经构建好 macOS arm64 程序和网页，可在项目目录运行 `./easytrade -demo`。从源代码重新构建需要 Node.js 20+、npm 和 Go 1.24+，运行下列命令。
+
+```sh
+npm ci
+npm run build
+go run . -demo
+```
+
+打开 http://127.0.0.1:8787。首次打开本地演示会进入维护者账号，可在右上角切换观察员。行情缓存、个人订阅和触发记录保存在 `data/easytrade.db`。演示账号仅供回环地址使用。
+
+要使用独立账号，在单独数据库创建登录码并启动服务。每条创建命令输出一个个人凭证，请妥善保存：
+
+```sh
+go run . -db data/private.db -invite owner -name 维护者
+go run . -db data/private.db -invite reader -name 观察员
+go run . -db data/private.db
+```
+
+服务默认监听回环地址。「市场行情」底部的「我的站内提醒」显示当前账号的投递记录。
+
+## 部署到 Linux 服务器
+
+以下步骤面向使用 systemd 的 Ubuntu / Debian 云服务器，按 1 核、1 GB 内存、10 GB 硬盘准备。前端和 Go 程序在开发电脑上编译。服务器运行预编译程序，账号、行情缓存和订阅保存在 SQLite 中。
+
+### 1. 在 Mac 上选择安装包并上传
+
+将示例地址换成自己的 SSH 用户和公网 IP。在项目目录运行：
+
+```sh
+server=ubuntu@203.0.113.10
+ssh "$server" uname -m
+```
+
+输出 `x86_64` 选 `amd64`，输出 `aarch64` 或 `arm64` 选 `arm64`。现成安装包在项目的 `release/` 目录。首次从源码打包时，在安装了 Node.js 20+、npm、Go 1.24+ 的开发电脑执行 `npm ci`，再执行 `sh deploy/package.sh amd64` 或 `sh deploy/package.sh arm64`。
+
+```sh
+arch=amd64
+scp "release/easytrade-linux-$arch.tar.gz" "${server}:easytrade.tar.gz"
+ssh "$server"
+```
+
+### 2. 在服务器上安装并创建个人登录码
+
+```sh
+unpack=$(mktemp -d "$HOME/easytrade-install.XXXXXXXX")
+tar -xzf "$HOME/easytrade.tar.gz" -C "$unpack"
+sudo sh "$unpack/install.sh"
+curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8787/api/config
+sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytrade.db -invite owner -name '维护者'
+```
+
+接口应返回 `{"demo":false}`。最后一条命令输出你的个人登录码，请保存到密码管理器。每位朋友创建独立账号：
+
+```sh
+sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytrade.db -invite reader -name '朋友一'
+```
+
+安装脚本创建专用系统用户，将程序和网页放在 `/opt/easytrade/`，启用开机启动。服务只监听 `127.0.0.1:8787`。默认腾讯行情需要服务器能通过 HTTPS 访问 `proxy.finance.qq.com`。如果需要 Alpaca，可用 `sudoedit /etc/easytrade.env` 写入 `APCA_API_KEY_ID=…`、`APCA_API_SECRET_KEY=…` 和 `EASYTRADE_ALPACA_FEED=iex`（每项一行），再执行 `sudo chmod 600 /etc/easytrade.env` 和 `sudo systemctl restart easytrade`。
+
+### 3. 先在自己的 Mac 上访问
+
+另开 Mac 终端，建立 SSH 隧道并保持窗口开启：
+
+```sh
+ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18787:127.0.0.1:8787 ubuntu@203.0.113.10
+```
+
+浏览器打开 [本地隧道入口](http://127.0.0.1:18787)，输入刚创建的登录码。首次登录后行情按需拉取，页面会显示各标的的行情时间。SSH 隧道使用 Mac 的 18787 端口，可以与本地开发预览共存。
+
+### 4. 让手机和朋友通过域名访问
+
+将子域名的 A 记录指向服务器公网 IPv4。如果配置了 AAAA 记录，也要指向同一服务可达的 IPv6 地址。在云安全组和主机防火墙放行 TCP 80、443。应用端口 8787 保持回环监听。对于新服务器，可按官方稳定版步骤安装 Caddy。[Caddy 安装文档](https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
+
+在服务器运行 `sudoedit /etc/caddy/Caddyfile`，为自己的域名添加下面的站点块，保留已有站点的配置。若已用 Nginx 或其他反向代理承载站点，直接在现有代理中将该域名转发到 `http://127.0.0.1:8787`，保留原始 Host 并传递 `X-Forwarded-Proto: https`。
+
+```caddyfile
+trade.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+把示例域名换成自己的域名，在服务器运行：
+
+```sh
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+curl -fsS https://trade.example.com/api/config
+```
+
+域名接口返回 `{"demo":false}` 后，手机和电脑用浏览器打开同一 HTTPS 网址，各自输入登录码。Caddy 会为满足公网验证条件的域名申请、续期证书。[Caddy HTTPS 反向代理说明](https://caddyserver.com/docs/quick-starts/reverse-proxy#https-from-client-to-proxy)
+
+### 更新、备份和查看日志
+
+发布新版时重新打包、上传，然后重复第 2 步的解压、安装和接口检查。日常更新复用原数据库和已有登录码。安装脚本将新版本放在 `/opt/easytrade/releases/`，再切换 `/opt/easytrade/current`。服务状态和最近日志可用以下命令查看：
+
+```sh
+systemctl status easytrade --no-pager
+sudo journalctl -u easytrade -n 60 --no-pager
+```
+
+数据库采用 SQLite WAL 模式。安装有 `sqlite3` 命令时，可通过在线备份创建单个一致的快照，再将备份保存在另一台机器上：
+
+```sh
+sudo -u easytrade sqlite3 /var/lib/easytrade/easytrade.db ".backup '/var/lib/easytrade/backup-$(date +%F-%H%M%S).db'"
+```
+
+## 验证
+
+```sh
+go test ./...
+npm run build
+```
+
+合成价格仅在 Go 测试中用于验证触发和投递逻辑。图表库使用 TradingView Lightweight Charts™，遵循其 Apache 2.0 许可证及署名要求。

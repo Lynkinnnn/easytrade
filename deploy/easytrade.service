@@ -1,0 +1,19 @@
+[Unit]
+Description=EasyTrade market monitor
+After=network.target
+
+[Service]
+User=easytrade
+Group=easytrade
+WorkingDirectory=/opt/easytrade/current
+StateDirectory=easytrade
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=-/etc/easytrade.env
+ExecStart=/opt/easytrade/current/easytrade -listen 127.0.0.1:8787 -web dist -db /var/lib/easytrade/easytrade.db
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,70 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReferencePricesAndSessionDate(t *testing.T) {
+	raw := `{"code":0,"data":{"usQQQ.OQ":{"qt":{},"day":[["2026-11-30","104","105","108","100"],["2026-11-30","104","105","108","100"],["2026-12-01","1","1","1","1"]]}}}`
+	var fixture map[string]any
+	if err := json.Unmarshal([]byte(raw), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	q := make([]string, 36)
+	q[2] = "QQQ.OQ"
+	q[3] = "105"
+	q[4] = "104"
+	q[30] = "2026-11-30 16:00:01"
+	q[35] = "USD"
+	item := fixture["data"].(map[string]any)["usQQQ.OQ"].(map[string]any)
+	item["qt"] = map[string]any{"usQQQ.OQ": q, "market": map[string]any{"x": 1}}
+	parse := func() (referenceRow, error) {
+		b, _ := json.Marshal(fixture)
+		return decodeReference(universe[0], "usQQQ.OQ", strings.NewReader(string(b)))
+	}
+	r, err := parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Bars) != 1 || r.Price != 105 || r.AsOf.Format(time.RFC3339) != "2026-11-30T21:00:01Z" || r.Bars[0].Close != 105 {
+		t.Fatal(r)
+	}
+	q[30], q[5], q[33], q[34] = "2026-12-02 10:00:00", "104", "109", "99"
+	item["day"] = [][]string{{"2026-12-01", "104", "103", "106", "101"}}
+	r, err = parse()
+	if err != nil || len(r.Bars) != 2 || r.Bars[1].Time != tradingDay(r.AsOf) || r.Bars[1].High != 109 || r.Bars[1].Low != 99 {
+		t.Fatal("missing developing candle from quote OHLC", r, err)
+	}
+	q[2] = "SPY.AM"
+	if _, err = parse(); err == nil {
+		t.Fatal("wrong security accepted")
+	}
+}
+func TestReferenceOutagePreservesCachedPrice(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	date := time.Date(2026, 11, 30, 21, 0, 0, 0, time.UTC)
+	old := referenceRow{Symbol: "QQQ", Price: 109, AsOf: date, FetchedAt: time.Now().UTC(), Bars: []Bar{{Time: date.Unix(), Close: 109}}}
+	raw, _ := json.Marshal(old)
+	if _, err = db.Exec("INSERT INTO reference_prices VALUES (?,?,?)", "QQQ", date.Unix(), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	s := newReferenceSource(db)
+	s.client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 503, Status: "503", Body: http.NoBody}, nil
+	})}
+	s.refresh()
+	got, err := s.view()
+	row := got.Rows["QQQ"]
+	if err != nil || !row.Cached || row.Price != old.Price || !row.AsOf.Equal(old.AsOf) || len(row.Bars) != 1 {
+		t.Fatal(row, err)
+	}
+}
