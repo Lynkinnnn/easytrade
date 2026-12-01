@@ -17,6 +17,7 @@ import (
 
 const referenceEndpoint = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
 const referenceRefresh = 5 * time.Minute
+const manualReferenceRefresh = 15 * time.Second
 
 // The provider uses the listing venue in stock codes and its own cash-index codes.
 var referenceCodes = map[string]string{
@@ -42,26 +43,27 @@ type referenceSource struct {
 	db       *sql.DB
 	client   *http.Client
 	mu       sync.Mutex
-	updating bool
-	next     time.Time
+	inFlight chan struct{}
+	finished time.Time
 	failed   map[string]bool
 }
 
 func newReferenceSource(db *sql.DB) *referenceSource {
 	return &referenceSource{db: db, client: &http.Client{Timeout: 7 * time.Second}, failed: make(map[string]bool)}
 }
-func (s *referenceSource) startIfDue() {
+func (s *referenceSource) startIfDue(interval time.Duration) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.updating && !time.Now().Before(s.next) {
-		s.updating = true
+	if s.inFlight == nil && time.Since(s.finished) >= interval {
+		s.inFlight = make(chan struct{})
 		go s.refresh()
 	}
+	return s.inFlight
 }
 func (s *referenceSource) view() (referenceView, error) {
-	s.startIfDue()
+	s.startIfDue(referenceRefresh)
 	s.mu.Lock()
-	result := referenceView{Updating: s.updating, Rows: make(map[string]referenceRow)}
+	result := referenceView{Updating: s.inFlight != nil, Rows: make(map[string]referenceRow)}
 	failed := make(map[string]bool, len(s.failed))
 	for k, v := range s.failed {
 		failed[k] = v
@@ -115,8 +117,9 @@ func (s *referenceSource) refresh() {
 	close(jobs)
 	wg.Wait()
 	s.mu.Lock()
-	s.next = time.Now().Add(referenceRefresh)
-	s.updating = false
+	s.finished = time.Now()
+	close(s.inFlight)
+	s.inFlight = nil
 	s.mu.Unlock()
 }
 func (s *referenceSource) fetch(inst Instrument) (referenceRow, error) {

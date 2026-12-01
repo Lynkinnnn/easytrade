@@ -178,7 +178,16 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		jsonOut(w, u)
 		return nil
 	}
-	if path == "/api/reference" && r.Method == "GET" {
+	if path == "/api/reference" {
+		if r.Method == http.MethodPost {
+			if done := s.reference.startIfDue(manualReferenceRefresh); done != nil {
+				select {
+				case <-done:
+				case <-r.Context().Done():
+					return r.Context().Err()
+				}
+			}
+		}
 		result, err := s.reference.view()
 		if err != nil {
 			return err
@@ -253,7 +262,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		if *b.Enabled {
 			_, err = s.db.Exec("INSERT INTO level_subs VALUES(?,?,?) ON CONFLICT(user_id,symbol) DO NOTHING", u.ID, b.Symbol, time.Now().Unix())
 			if err == nil {
-				s.reference.startIfDue()
+				s.reference.startIfDue(referenceRefresh)
 			}
 		} else {
 			_, err = s.db.Exec("DELETE FROM level_subs WHERE user_id=? AND symbol=?", u.ID, b.Symbol)

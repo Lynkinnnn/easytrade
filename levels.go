@@ -108,7 +108,7 @@ func (s *referenceSource) monitorSubscriptions() {
 		if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM level_subs)").Scan(&active); err != nil {
 			log.Printf("market subscriptions: %v", err)
 		} else if active {
-			s.startIfDue()
+			s.startIfDue(referenceRefresh)
 		}
 		time.Sleep(30 * time.Second)
 	}

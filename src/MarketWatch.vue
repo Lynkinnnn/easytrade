@@ -109,10 +109,6 @@ const updating = computed(
 const feedName = computed(() =>
   market.value?.Feed === 'sip' ? 'Alpaca SIP' : 'Alpaca IEX',
 )
-const change = computed(() => {
-  const q = selected.value
-  return q?.PreviousClose ? (q.Price / q.PreviousClose - 1) * 100 : null
-})
 const rows = computed(() =>
   instruments.value.map((q) => {
     const history = latest.value?.Rows[q.Symbol]
@@ -123,13 +119,15 @@ const rows = computed(() =>
     ) {
       return {
         ...q,
-        source: feedName.value,
+        source: feedName.value + (marketError.value ? ' · 缓存' : ''),
+        isTrade: true,
         asOf: q.TradeTime,
         shownPrice: q.Price,
       }
     }
     return {
       ...q,
+      isTrade: false,
       source: history
         ? history.Cached || referenceError.value
           ? '腾讯 · 缓存'
@@ -140,6 +138,14 @@ const rows = computed(() =>
     }
   }),
 )
+const selectedQuote = computed(() =>
+  rows.value.find((row) => row.Symbol === symbol.value),
+)
+const change = computed(() => {
+  const previous = selected.value?.PreviousClose
+  const current = selectedQuote.value?.shownPrice ?? selected.value?.Price
+  return previous && current != null ? (current / previous - 1) * 100 : null
+})
 const official = computed(() => {
   const venue =
     symbol.value === 'SPY' ? 'AMEX' : symbol.value === 'SPX' ? 'SP' : 'NASDAQ'
@@ -167,19 +173,34 @@ const alpacaStatuses: Record<string, string> = {
   empty: 'Alpaca 尚无成交',
   connected: 'Alpaca 已连接',
 }
-let disposed = false,
-  timer: ReturnType<typeof setTimeout>,
-  busy = false
-async function refresh() {
-  if (disposed || busy) return
-  clearTimeout(timer)
-  busy = true
+const refreshing = ref(false)
+const refreshMessage = ref('')
+let disposed = false
+let timer: ReturnType<typeof setTimeout>
+let pending: Promise<void> | undefined
+async function load(manual: boolean) {
   const revision = subscriptionRevision
   const handleError = (e: unknown) => {
     if ((e as { status?: number }).status === 401) emit('expired')
   }
+  const reference = request<References>('reference', manual ? {} : undefined)
+    .then((v) => {
+      if (!disposed) {
+        latest.value = v
+        referenceError.value = ''
+      }
+    })
+    .catch((e) => {
+      if (!disposed) {
+        referenceError.value = '行情更新失败'
+        handleError(e)
+      }
+    })
+  // A manual provider batch may generate alerts for this user's subscriptions.
+  const inboxReady = manual ? reference : Promise.resolve()
   await Promise.all([
-    request<Inbox>('level-alerts')
+    reference,
+    inboxReady.then(() => request<Inbox>('level-alerts'))
       .then((v) => {
         if (disposed || saving.value || revision !== subscriptionRevision)
           return
@@ -204,19 +225,6 @@ async function refresh() {
           handleError(e)
         }
       }),
-    request<References>('reference')
-      .then((v) => {
-        if (!disposed) {
-          latest.value = v
-          referenceError.value = ''
-        }
-      })
-      .catch((e) => {
-        if (!disposed) {
-          referenceError.value = '行情更新失败'
-          handleError(e)
-        }
-      }),
     request<Market>('market')
       .then((v) => {
         if (!disposed) {
@@ -232,16 +240,56 @@ async function refresh() {
       .catch((e) => {
         if (!disposed) {
           marketError.value = 'Alpaca 连接失败'
-          market.value = undefined
           handleError(e)
         }
       }),
   ])
-  busy = false
-  if (!disposed)
-    timer = setTimeout(refresh, latest.value?.Updating ? 1800 : 15000)
 }
-onMounted(refresh)
+
+function refreshResult(previous: typeof rows.value) {
+  const references = latest.value?.Rows ?? {}
+  if (referenceError.value || !Object.keys(references).length)
+    return '未能取得最新日线行情，请稍后重试。'
+  const partial = rows.value.some(
+    (q) => !references[q.Symbol] || references[q.Symbol].Cached,
+  )
+  const feed = market.value?.Status
+  if (
+    marketError.value || partial ||
+    (feed !== 'connected' && feed !== 'unconfigured')
+  )
+    return '部分行情暂未取得，显示现有数据，可重试。'
+  const updated = rows.value.some((q) => {
+    const old = previous.find((row) => row.Symbol === q.Symbol)
+    return old?.asOf !== q.asOf || old?.shownPrice !== q.shownPrice
+  })
+  return updated ? '行情已更新' : '已检查，暂无新报价'
+}
+
+async function refresh(manual = false) {
+  if (disposed || refreshing.value || (!manual && pending)) return
+  clearTimeout(timer)
+  if (manual) {
+    refreshing.value = true
+    refreshMessage.value = ''
+    await pending
+    if (disposed) return
+  }
+  const previous = rows.value
+  pending = load(manual)
+  await pending
+  pending = undefined
+  if (disposed) return
+  if (manual) {
+    refreshMessage.value = refreshResult(previous)
+    refreshing.value = false
+  } else if (!refreshing.value) {
+    refreshMessage.value = ''
+  }
+  if (!refreshing.value)
+    timer = setTimeout(() => refresh(), latest.value?.Updating ? 1800 : 15000)
+}
+onMounted(() => refresh())
 onBeforeUnmount(() => {
   disposed = true
   clearTimeout(timer)
@@ -270,11 +318,11 @@ onBeforeUnmount(() => {
     </div>
     <div :class="{ 'market-grid': !review }">
       <section class="panel provider-chart">
-        <div class="panelhead">
-          <h2>{{ symbol }} {{ review ? '日线复盘' : '行情图' }}</h2>
-          <label class="pick"
-            >标的<select v-model="symbol" aria-label="标的">
-              <option v-if="!instruments.length" value="QQQ">QQQ</option>
+        <div class="panelhead chart-tools">
+          <h2>{{ review ? '日线复盘' : '行情图' }}</h2>
+          <label class="pick">
+            <select v-model="symbol" aria-label="标的">
+              <option v-if="!instruments.length" :value="symbol">{{ symbol }}</option>
               <option
                 v-for="q in instruments"
                 :key="q.Symbol"
@@ -282,9 +330,19 @@ onBeforeUnmount(() => {
               >
                 {{ q.Symbol }} · {{ q.Name }}
               </option>
-            </select></label
+            </select>
+          </label>
+          <button
+            type="button"
+            class="refresh-button"
+            :disabled="refreshing"
+            :aria-busy="refreshing"
+            @click="refresh(true)"
           >
+            <span aria-hidden="true">↻</span>{{ refreshing ? '刷新中' : '刷新行情' }}
+          </button>
         </div>
+        <p class="refresh-status" role="status">{{ refreshMessage }}</p>
         <DailyReview
           v-if="review && selected"
           :key="symbol"
@@ -297,21 +355,26 @@ onBeforeUnmount(() => {
         <template v-else-if="selected">
           <div class="quote-summary">
             <div>
-              <strong class="current-price">{{ price(selected.Price) }}</strong>
+              <strong class="current-price">{{
+                price(selectedQuote?.shownPrice ?? selected.Price)
+              }}</strong>
               <small>{{ selected.Group === '指数' ? '点' : 'USD' }}</small>
               <b v-if="change !== null" :class="change >= 0 ? 'up' : 'down'"
                 >{{ change >= 0 ? '+' : '' }}{{ change.toFixed(2) }}%</b
               >
             </div>
             <p>
-              腾讯证券 · 延时报价<span v-if="selected.Cached || referenceError">
-                · 上次成功获取的数据</span
-              ><br />行情时间 {{ timeET(selected.AsOf) }} ET
+              <template v-if="selectedQuote?.isTrade">{{ selectedQuote.source }}</template>
+              <template v-else>
+                腾讯证券 · 延时报价<span v-if="selected.Cached || referenceError">
+                  · 上次成功获取的数据</span>
+              </template>
+              <br />行情时间 {{ timeET(selectedQuote?.asOf ?? selected.AsOf) }} ET
             </p>
           </div>
           <div v-if="selected.Bars.length" class="chartlabel">
             <span
-              >日 K 线<span v-if="activeZones.length">
+              >日 K 线<span v-if="selectedQuote?.isTrade"> · 腾讯证券</span><span v-if="activeZones.length">
                 · 本期观察区间</span
               ></span
             ><span>未复权</span>
@@ -365,7 +428,6 @@ onBeforeUnmount(() => {
                 : '暂时没有 ' + symbol + ' 的可用行情。'
             }}
           </p>
-          <button v-if="!updating" @click="refresh">重新读取</button>
         </div>
         <div class="chartfoot">
           <span>图表 · TradingView Lightweight Charts™</span
@@ -537,17 +599,62 @@ onBeforeUnmount(() => {
   margin-top: 6px;
   font-size: 0.82rem;
 }
+.chart-tools {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px 16px;
+  padding-block: 11px;
+}
 .pick {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  position: relative;
+  width: min(100%, 14rem);
   margin: 0;
-  color: #455b50;
+}
+.pick::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  right: 15px;
+  top: calc(50% - 5px);
+  width: 7px;
+  height: 7px;
+  border: solid var(--green);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
 }
 .pick select {
-  width: auto;
-  max-width: 190px;
+  appearance: none;
+  min-height: 44px;
   margin: 0;
+  padding: 0 32px 0 12px;
+  background: #f3f7f3;
+  color: #214b3b;
+  border: 1px solid #ccdbd0;
+  border-radius: 7px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.refresh-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  min-width: 7em;
+  padding: 0 12px;
+  color: white;
+  background: #1a573e;
+  border-color: #1a573e;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.refresh-button:hover:enabled { background: #164832; }
+.refresh-button span { font-size: 1.25rem; line-height: 1; }
+.refresh-status:not(:empty) {
+  padding: 8px 18px;
+  background: #f3f7f3;
+  color: #355846;
+  font-size: .875rem;
 }
 .quote-summary {
   padding: 16px 18px;
@@ -570,6 +677,7 @@ onBeforeUnmount(() => {
 .current-price {
   font-size: 1.9rem;
   letter-spacing: -0.04em;
+  margin-right: 0.25rem;
 }
 .market-note {
   padding: 10px 14px;
@@ -615,8 +723,10 @@ onBeforeUnmount(() => {
   .quote-summary {
     padding: 12px;
   }
-  .pick select {
-    max-width: 165px;
-  }
+}
+@media (max-width: 540px) {
+  .chart-tools { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 8px; }
+  .chart-tools h2 { grid-column: 1 / -1; }
+  .pick { width: 100%; }
 }
 </style>

@@ -61,10 +61,37 @@ func TestReferenceOutagePreservesCachedPrice(t *testing.T) {
 	s.client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 503, Status: "503", Body: http.NoBody}, nil
 	})}
-	s.refresh()
+	<-s.startIfDue(referenceRefresh)
 	got, err := s.view()
 	row := got.Rows["QQQ"]
 	if err != nil || !row.Cached || row.Price != old.Price || !row.AsOf.Equal(old.AsOf) || len(row.Bars) != 1 {
 		t.Fatal(row, err)
+	}
+}
+
+func TestManualRefreshSharesWorkAndHonorsCooldown(t *testing.T) {
+	s := newReferenceSource(nil)
+	s.finished = time.Now().Add(-time.Minute)
+	gate := make(chan struct{})
+	s.client.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		<-gate
+		return &http.Response{StatusCode: 503, Status: "503", Body: http.NoBody}, nil
+	})
+	if done := s.startIfDue(referenceRefresh); done != nil {
+		close(gate)
+		<-done
+		t.Fatal("background cycle started early")
+	}
+	first := s.startIfDue(manualReferenceRefresh)
+	second := s.startIfDue(manualReferenceRefresh)
+	background := s.startIfDue(referenceRefresh)
+	close(gate)
+	if first == nil || first != second || first != background {
+		t.Fatal("concurrent refresh requests did not join one provider batch")
+	}
+	<-first
+	if done := s.startIfDue(manualReferenceRefresh); done != nil {
+		<-done
+		t.Fatal("immediate retry started another batch")
 	}
 }
