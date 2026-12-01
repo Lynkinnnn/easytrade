@@ -74,9 +74,17 @@ sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytr
 curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy/public-ip.sh | sh -s -- 203.0.113.10
 ```
 
-云安全组和主机防火墙需允许入站 TCP 443；同时放行 80 可将手输的 HTTP 地址跳转到 HTTPS。看到「HTTPS 已就绪」后，在手机或电脑打开命令打印的地址，用已有个人登录码登录。日常访问无需 SSH。EasyTrade 更新继续使用原一键更新命令。
+看到「HTTPS 已就绪」后，在手机或电脑打开命令打印的地址，用已有个人登录码登录。脚本根据 VPS 的端口占用选择入口。在云安全组和主机防火墙放行对应的入站 TCP 端口。
 
-入口通过独立的 `easytrade-https` 服务运行 Caddy，使用 Let's Encrypt 的短期 IP 证书并自动续期。默认在 443 验证 IP 并提供 HTTPS；若 443 已被其他服务占用且 80 与 8443 可用，则通过 80 验证 IP、在 8443 提供 HTTPS，此时放行 TCP 80、8443。证书验证通过后脚本才打印就绪地址。已有网站占用两个验证端口时，使用现有反向代理接入。要关闭该公网入口可执行 `sudo systemctl disable --now easytrade-https`。[Let's Encrypt IP 证书说明](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)
+| VPS 上的端口 | 浏览器地址示例 | 需放行 |
+| --- | --- | --- |
+| 443 可用 | `https://203.0.113.10/` | 443，另可开放 80 用于跳转 |
+| 443 已用，80 和 8443 可用 | `https://203.0.113.10:8443/` | 80、8443 |
+| 443 已用，80 由 Nginx 监听 | `https://203.0.113.10:9443/` | 80、9443 |
+
+在 Nginx 模式下，脚本为这个 IP 新增一个 HTTP 站点，测试配置后平滑重载。访问 `http://服务器IP/` 会跳转到 9443，证书验证请求经 Nginx 转发到回环端口 19080。此模式需要 9443 和 19080 可用，并支持主配置中常见的 `sites-enabled/*`、`conf.d/*.conf` 和 `vhost/nginx/*.conf` 站点目录。若已有同名 IP 站点或检查失败，脚本会撤回本次新增的站点文件。
+
+入口由 `easytrade-https` 服务运行 Caddy，使用自动续期的短期 IP 证书。用于验证的端口需持续开放。日常访问无需 SSH，应用更新继续使用原一键命令。要关闭公网入口，运行 `sudo systemctl disable --now easytrade-https`。使用 Nginx 模式时，再移除站点目录中脚本创建的 `zzzz-easytrade-public-ip.conf`，执行 `sudo nginx -t && sudo nginx -s reload` 恢复原来的 HTTP 路由。[Let's Encrypt IP 证书说明](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)
 
 ### 让手机和朋友通过域名访问
 
