@@ -139,6 +139,9 @@ func openReplayFixture(path string) (*sql.DB, error) {
 			return nil
 		}
 		for _, s := range universe {
+			if _, ok := fixtureBase[s.Symbol]; !ok {
+				continue
+			}
 			for _, side := range []string{"support", "resistance"} {
 				offset := -.004
 				if side == "resistance" {
@@ -285,6 +288,9 @@ func snapshot(tx *sql.Tx, u User, sym string) (s Snapshot, err error) {
 	}
 	s.AsOf = eventTime(s.Cursor)
 	for i, inst := range universe {
+		if _, ok := fixtureBase[inst.Symbol]; !ok {
+			continue
+		}
 		p := demoClose(inst, i, s.Cursor)
 		s.Quotes = append(s.Quotes, Quote{inst, p, (p/fixtureBase[inst.Symbol] - 1) * 100})
 		if inst.Symbol == sym {

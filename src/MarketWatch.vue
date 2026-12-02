@@ -25,6 +25,8 @@ type Row = {
   Symbol: string
   Name: string
   Group: string
+  Exchange?: string
+  Theme?: string
   Price?: number
   TradeTime?: string
 }
@@ -38,6 +40,8 @@ type ReferenceRow = {
   Symbol: string
   Name: string
   Group: string
+  Exchange?: string
+  Theme?: string
   Price: number
   PreviousClose: number
   AsOf: string
@@ -157,12 +161,13 @@ const change = computed(() => {
   const current = selectedQuote.value?.shownPrice ?? selected.value?.Price
   return previous && current != null ? (current / previous - 1) * 100 : null
 })
+const watchGroups = computed(() => [
+  { label: '指数、ETF 与个股', speculative: false, items: rows.value.filter(q => !q.Theme) },
+  { label: '投机观察', speculative: true, items: rows.value.filter(q => q.Theme) },
+].filter(group => group.items.length))
 const official = computed(() => {
-  const venue =
-    symbol.value === 'SPY' ? 'AMEX' : symbol.value === 'SPX' ? 'SP' : 'NASDAQ'
-  return (
-    'https://www.tradingview.com/symbols/' + venue + '-' + symbol.value + '/'
-  )
+  const venue = selectedQuote.value?.Exchange
+  return venue ? 'https://www.tradingview.com/symbols/' + venue + '-' + symbol.value + '/' : undefined
 })
 const formatter = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'America/New_York',
@@ -337,13 +342,11 @@ onBeforeUnmount(() => {
           <label class="pick">
             <select v-model="symbol" aria-label="标的">
               <option v-if="!instruments.length" :value="symbol">{{ symbol }}</option>
-              <option
-                v-for="q in instruments"
-                :key="q.Symbol"
-                :value="q.Symbol"
-              >
-                {{ q.Symbol }} · {{ q.Name }}
-              </option>
+              <optgroup v-for="group in watchGroups" :key="group.label" :label="group.label">
+                <option v-for="q in group.items" :key="q.Symbol" :value="q.Symbol">
+                  {{ q.Symbol }} · {{ q.Name }}{{ q.Theme ? ' · ' + q.Theme : '' }}
+                </option>
+              </optgroup>
             </select>
           </label>
           <button
@@ -448,7 +451,7 @@ onBeforeUnmount(() => {
         <DecisionPanel v-if="!review" :key="symbol" :symbol="symbol" :revision="decisionRevision" @expired="emit('expired')" />
         <div class="chartfoot">
           <span>图表 · TradingView Lightweight Charts™</span
-          ><a :href="official" target="_blank" rel="noopener noreferrer"
+          ><a v-if="official" :href="official" target="_blank" rel="noopener noreferrer"
             >查看 {{ symbol }} 外部日内图</a
           >
         </div>
@@ -472,9 +475,12 @@ onBeforeUnmount(() => {
                 <th>来源 / 时间 ET</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody v-for="group in watchGroups" :key="group.label" :aria-label="group.label">
+              <tr v-if="group.speculative">
+                <th colspan="3" scope="rowgroup">{{ group.label }}</th>
+              </tr>
               <tr
-                v-for="q in rows"
+                v-for="q in group.items"
                 :key="q.Symbol"
                 :class="{ picked: q.Symbol === symbol }"
               >
@@ -482,6 +488,7 @@ onBeforeUnmount(() => {
                   <button class="ticker-link" @click="symbol = q.Symbol">
                     {{ q.Symbol }}
                   </button>
+                  <small v-if="q.Theme">{{ q.Theme }}</small>
                 </td>
                 <td>{{ q.shownPrice ? price(q.shownPrice) : '—' }}</td>
                 <td>

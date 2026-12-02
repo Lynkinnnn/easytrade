@@ -227,4 +227,14 @@ func TestDecisionCalendar(t *testing.T) {
 	if c := calendarFor(pages, "AMD", "2026-12-01", 0); eventClass(c) != "无已知事件" {
 		t.Fatal(c)
 	}
+	if c := calendarFor(pages, "OKLO", "2026-12-01", 0); eventClass(c) != "排期不全" {
+		t.Fatal("legacy earnings coverage must not imply that a newly added stock has no earnings", c)
+	}
+	pages[allEarningsPrefix+"2026-12-01"] = calendarPage{From: "2026-12-01", Through: "2026-12-01", Events: []marketEvent{{Date: "2026-12-01", Name: "预计财报", Symbol: "OKLO"}}}
+	if c := calendarFor(pages, "OKLO", "2026-12-01", 0); eventClass(c) != "事件日" || len(c.Events) != 1 {
+		t.Fatal(c)
+	}
+	if c := calendarFor(pages, "MSTR", "2026-12-01", 0); eventClass(c) != "无已知事件" {
+		t.Fatal(c)
+	}
 }

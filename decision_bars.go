@@ -21,8 +21,19 @@ type decisionBar struct {
 
 const quarter = int64(15 * 60)
 
-var intradaySymbols = []string{"QQQ", "SPY", "SPX", "NDX", "AAPL", "TSLA", "NVDA", "META", "AMD", "GOOGL", "ANT", "SPCX", "SMH", "XLY", "XLC", "XLK", "XLI"}
-var sectorETF = map[string]string{"AMD": "SMH", "NVDA": "SMH", "AAPL": "XLK", "ANT": "XLK", "TSLA": "XLY", "GOOGL": "XLC", "META": "XLC", "SPCX": "XLI"}
+var intradaySymbols = func() []string {
+	var symbols []string
+	for _, inst := range universe {
+		symbols = append(symbols, inst.Symbol)
+	}
+	for _, inst := range universe {
+		if inst.peerETF != "" && !slices.Contains(symbols, inst.peerETF) {
+			symbols = append(symbols, inst.peerETF)
+		}
+	}
+	return symbols
+}()
+
 var indexETF = map[string]string{"SPX": "SPY", "NDX": "QQQ"}
 
 func publicData(client *http.Client, addr string, limit int64) ([]byte, error) {
@@ -190,7 +201,8 @@ func pointEvidence(symbol string, end int64, studies map[string]map[int64]barFac
 	if e := indexETF[symbol]; e != "" {
 		vSymbol = e
 	}
-	e := evidence{barFactors: studies[vSymbol][end], VolumeSymbol: vSymbol, Benchmark: "QQQ", Sector: sectorETF[symbol]}
+	inst, _, _ := instrument(symbol)
+	e := evidence{barFactors: studies[vSymbol][end], VolumeSymbol: vSymbol, Benchmark: "QQQ", Sector: inst.peerETF}
 	if symbol == "QQQ" || symbol == "NDX" {
 		e.Benchmark = "SPY"
 	}

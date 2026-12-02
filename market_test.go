@@ -49,7 +49,7 @@ func TestReplayPersistenceAndPrivateDelivery(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(start.Quotes) != 12 || len(start.Bars) != 18 {
+		if len(start.Quotes) != len(fixtureBase) || len(start.Bars) != 18 {
 			t.Fatal("unexpected initial snapshot")
 		}
 		for _, name := range []string{"A", "B"} {

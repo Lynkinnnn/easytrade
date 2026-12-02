@@ -14,6 +14,12 @@ const blsURL = "https://www.bls.gov/schedule/news_release/bls.ics"
 const fedURL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
 const earningsURL = "https://api.nasdaq.com/api/calendar/earnings?date="
 
+// Older installations saved only these eight stocks when caching an earnings
+// date. A missing symbol on one of those pages is meaningful only for them.
+var legacyEarningsStocks = []string{"AAPL", "NVDA", "TSLA", "ANT", "SPCX", "AMD", "META", "GOOGL"}
+
+const allEarningsPrefix = "earn:all:"
+
 type marketEvent struct{ Date, TimeET, Name, Symbol, Source, URL string }
 type calendarPage struct {
 	From, Through string
@@ -160,7 +166,7 @@ func fetchEarnings(client *http.Client, date string) (calendarPage, error) {
 	}
 	p := calendarPage{From: date, Through: date}
 	for _, r := range msg.Data.Rows {
-		if _, _, ok := instrument(r.Symbol); !ok {
+		if r.Symbol == "" {
 			continue
 		}
 		when := map[string]string{"time-after-hours": "盘后", "time-pre-market": "盘前"}[r.Time]
@@ -179,7 +185,11 @@ func calendarFor(pages map[string]calendarPage, symbol, date string, days int) c
 		keys := []string{"bls", "fed"}
 		t, _ := time.Parse(time.DateOnly, d)
 		if stock.Group == "个股" && t.Weekday() != time.Saturday && t.Weekday() != time.Sunday {
-			keys = append(keys, "earn:"+d)
+			key := allEarningsPrefix + d
+			if pages[key].From == "" && slices.Contains(legacyEarningsStocks, symbol) {
+				key = "earn:" + d
+			}
+			keys = append(keys, key)
 		}
 		for _, k := range keys {
 			p := pages[k]
@@ -243,7 +253,7 @@ func (s *decisionService) calendars(now time.Time) map[string]calendarPage {
 		if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
 			continue
 		}
-		load("earn:"+date, 6*time.Hour, func() (calendarPage, error) { return fetchEarnings(s.client, date) })
+		load(allEarningsPrefix+date, 6*time.Hour, func() (calendarPage, error) { return fetchEarnings(s.client, date) })
 	}
 	// Fill earlier earnings dates progressively without blocking live coverage
 	// on an entire quarter's worth of requests in one monitoring cycle.
@@ -255,11 +265,11 @@ func (s *decisionService) calendars(now time.Time) map[string]calendarPage {
 			continue
 		}
 		var known bool
-		if s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_cache WHERE name=?)", "calendar:earn:"+date).Scan(&known) != nil || known {
+		if s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_cache WHERE name=?)", "calendar:"+allEarningsPrefix+date).Scan(&known) != nil || known {
 			continue
 		}
 		count++
-		load("earn:"+date, 90*24*time.Hour, func() (calendarPage, error) { return fetchEarnings(s.client, date) })
+		load(allEarningsPrefix+date, 90*24*time.Hour, func() (calendarPage, error) { return fetchEarnings(s.client, date) })
 	}
 	rows, err := s.db.Query("SELECT name,body FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND name >= ?", "calendar:earn:"+advanceDate(d, -95))
 	if err == nil {

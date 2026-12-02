@@ -126,7 +126,7 @@ const rate = (n: number, total: number) =>
             ><small>对齐收盘时刻 · 从开盘起算</small>
           </div>
           <div v-if="f.Sector">
-            <span>相对行业 ETF {{ f.Sector }}</span
+            <span>相对参考 ETF {{ f.Sector }}</span
             ><strong>{{ diffPP(f.SectorRelative) }}</strong
             ><small
               >{{ f.Sector }} 相对 {{ f.Benchmark }}

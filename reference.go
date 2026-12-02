@@ -19,15 +19,10 @@ const referenceEndpoint = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/n
 const referenceRefresh = 5 * time.Minute
 const manualReferenceRefresh = 15 * time.Second
 
-// The provider uses the listing venue in stock codes and its own cash-index codes.
-var referenceCodes = map[string]string{
-	"QQQ": "usQQQ.OQ", "SPY": "usSPY.AM", "NDX": "us.NDX", "SPX": "us.INX",
-	"AAPL": "usAAPL.OQ", "NVDA": "usNVDA.OQ", "TSLA": "usTSLA.OQ", "ANT": "usANT.OQ",
-	"SPCX": "usSPCX.OQ", "AMD": "usAMD.OQ", "META": "usMETA.OQ", "GOOGL": "usGOOGL.OQ",
-}
-
 type referenceRow struct {
 	Symbol, Name, Group  string
+	Exchange             string `json:",omitempty"`
+	Theme                string `json:",omitempty"`
 	Price, PreviousClose float64
 	AsOf                 time.Time
 	FetchedAt            time.Time
@@ -84,6 +79,9 @@ func (s *referenceSource) view() (referenceView, error) {
 		if err := json.Unmarshal([]byte(raw), &row); err != nil {
 			return result, err
 		}
+		if inst, _, ok := instrument(row.Symbol); ok {
+			row.Exchange, row.Theme = inst.Exchange, inst.Theme
+		}
 		row.Cached = failed[row.Symbol] || time.Since(row.FetchedAt) > 2*referenceRefresh
 		row.Levels = chartLevels(row, now)
 		result.Rows[row.Symbol] = row
@@ -123,7 +121,7 @@ func (s *referenceSource) refresh() {
 	s.mu.Unlock()
 }
 func (s *referenceSource) fetch(inst Instrument) (referenceRow, error) {
-	code := referenceCodes[inst.Symbol]
+	code := inst.quoteCode
 	addr := referenceEndpoint + "?" + url.Values{"param": {code + ",day,,,120,"}}.Encode()
 	resp, err := s.client.Get(addr)
 	if err != nil {

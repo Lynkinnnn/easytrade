@@ -16,9 +16,7 @@ const latestTradesURL = "https://data.alpaca.markets/v2/stocks/trades/latest"
 const quoteTTL = 15 * time.Second
 
 type marketQuote struct {
-	Symbol    string
-	Name      string
-	Group     string
+	Instrument
 	Price     *float64   `json:",omitempty"`
 	TradeTime *time.Time `json:",omitempty"`
 }
@@ -53,7 +51,7 @@ func (s *marketSource) latest() marketSnapshot {
 	result := marketSnapshot{Feed: s.feed, Status: "unconfigured"}
 	stockSymbols := make([]string, 0, len(universe))
 	for _, inst := range universe {
-		result.Quotes = append(result.Quotes, marketQuote{Symbol: inst.Symbol, Name: inst.Name, Group: inst.Group})
+		result.Quotes = append(result.Quotes, marketQuote{Instrument: inst})
 		if inst.Group != "指数" {
 			stockSymbols = append(stockSymbols, inst.Symbol)
 		}
