@@ -40,9 +40,9 @@ npm run build
 go run . -demo
 ```
 
-打开 http://127.0.0.1:8787。首次打开本地演示会进入维护者账号，可在右上角切换观察员。行情缓存、个人订阅和触发记录保存在 `data/easytrade.db`。演示账号仅供回环地址使用。
+打开 http://127.0.0.1:8787。登录页可选择「使用本地演示账号」，进入后可在右上角切换观察员。行情缓存、个人订阅和触发记录保存在 `data/easytrade.db`。演示账号仅供回环地址使用。
 
-要使用独立账号，在单独数据库创建登录码并启动服务。每条创建命令输出一个个人凭证，请妥善保存：
+要使用独立账号，在单独数据库生成一次性设置码并启动服务。每条创建命令输出对应用户的设置码。
 
 ```sh
 go run . -db data/private.db -invite owner -name 维护者
@@ -68,12 +68,18 @@ curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy.sh 
 
 从 Mac 运行时，命令会同时建立 SSH 隧道。看到就绪提示后打开 [EasyTrade](http://127.0.0.1:18787)，保持终端开启。再次使用同一命令前，用 Ctrl+C 关闭旧隧道，服务器上的服务会继续运行。
 
-首次安装会按 CPU 选择 AMD64 或 ARM64 安装包，校验 SHA-256，启用开机启动并输出个人登录码，请保存。日常打开网页即可使用；发布新版后重新执行同一条命令即可更新。已经是相同版本且服务健康时直接返回，有新版本时切换程序并检查服务。账号、订阅和提醒记录保存在 `/var/lib/easytrade/easytrade.db`。首次使用旧版手工安装过的数据库时，继续使用原有维护者登录码。
+首次安装会按 CPU 选择 AMD64 或 ARM64 安装包，校验 SHA-256，启用开机启动并输出维护者的一次性设置码。日常打开网页即可使用；发布新版后重新执行同一条命令即可更新。已经是相同版本且服务健康时直接返回，有新版本时切换程序并检查服务。账号、订阅和提醒记录保存在 `/var/lib/easytrade/easytrade.db`。旧版用户在登录页点击「首次设置或重置密码」，将原登录码填入「设置码」，再选择账号和密码。设置成功后原码失效，用新账号密码登录即可看到原有订阅和提醒。
 
-每位朋友可创建独立账号。在服务器运行：
+给朋友开通账号可在服务器运行以下命令，将输出的设置码单独交给本人，由本人在网页设置账号密码。
 
 ```sh
 sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytrade.db -invite reader -name '朋友一'
+```
+
+已设置密码的用户忘记密码时，服务器管理员可为该登录账号生成新的单次设置码，并使旧密码和该用户的会话立即失效。将下方的 `LOGIN_NAME` 替换为用户的登录账号。
+
+```sh
+sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytrade.db -reset-password LOGIN_NAME
 ```
 
 应用默认监听 `127.0.0.1:8787`。需要 Alpaca 时，在 `/etc/easytrade.env` 写入服务端环境变量再重启服务。需要离线安装时，可下载对应架构的 [Linux 安装包](https://github.com/Lynkinnnn/easytrade/releases/latest)，解压后执行 `sudo sh install.sh`。
@@ -86,7 +92,7 @@ sudo -u easytrade /opt/easytrade/current/easytrade -db /var/lib/easytrade/easytr
 curl -fsSL https://raw.githubusercontent.com/Lynkinnnn/easytrade/main/deploy/public-ip.sh | sh -s -- 203.0.113.10
 ```
 
-看到「HTTPS 已就绪」后，在手机或电脑打开命令打印的地址，用已有个人登录码登录。脚本根据 VPS 的端口占用选择入口。在云安全组和主机防火墙放行对应的入站 TCP 端口。
+看到「HTTPS 已就绪」后，在手机或电脑打开命令打印的地址，用已设置的账号密码登录。脚本根据 VPS 的端口占用选择入口。在云安全组和主机防火墙放行对应的入站 TCP 端口。
 
 | VPS 上的端口 | 浏览器地址示例 | 需放行 |
 | --- | --- | --- |
@@ -128,7 +134,7 @@ sudo systemctl reload caddy
 curl -fsS https://trade.example.com/api/config
 ```
 
-域名接口返回 `{"demo":false}` 后，手机和电脑用浏览器打开同一 HTTPS 网址，各自输入登录码。Caddy 会为满足公网验证条件的域名申请、续期证书。[Caddy HTTPS 反向代理说明](https://caddyserver.com/docs/quick-starts/reverse-proxy#https-from-client-to-proxy)
+域名接口返回 `{"demo":false}` 后，手机和电脑用浏览器打开同一 HTTPS 网址，各自用账号密码登录。Caddy 会为满足公网验证条件的域名申请、续期证书。[Caddy HTTPS 反向代理说明](https://caddyserver.com/docs/quick-starts/reverse-proxy#https-from-client-to-proxy)
 
 ### 更新、备份和查看日志
 

@@ -28,6 +28,7 @@ type server struct {
 	market    *marketSource
 	db        *sql.DB
 	demo      bool
+	passwords passwordGuard
 }
 
 func secret() (string, error) {
@@ -74,69 +75,14 @@ func (s *server) user(r *http.Request) (User, error) {
 		return User{}, problem{401, "请先登录"}
 	}
 	var u User
-	err = s.db.QueryRow("SELECT u.id,u.name,u.role FROM sessions t JOIN users u ON t.user_id=u.id WHERE t.token=? AND t.expires>?", digest(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Name, &u.Role)
+	err = s.db.QueryRow("SELECT u.id,u.name,u.role,coalesce(a.username,''),u.invite IS NOT NULL FROM sessions t JOIN users u ON t.user_id=u.id LEFT JOIN password_accounts a ON a.user_id=u.id WHERE t.token=? AND t.expires>?", digest(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Name, &u.Role, &u.Username, &u.NeedsSetup)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, problem{401, "请重新登录"}
 	}
+	if err == nil && !s.demo && u.Username == "" && !u.NeedsSetup {
+		return User{}, problem{401, "请使用账号密码登录"}
+	}
 	return u, err
-}
-func (s *server) login(w http.ResponseWriter, r *http.Request) error {
-	var b struct{ Code, Demo string }
-	if err := body(w, r, &b); err != nil {
-		return err
-	}
-	var id int64
-	token, err := secret()
-	if err != nil {
-		return err
-	}
-	err = transaction(s.db, func(tx *sql.Tx) error {
-		if b.Demo != "" && s.demo {
-			name, role := "演示维护者", "owner"
-			if b.Demo == "reader" {
-				name, role = "演示观察员", "reader"
-			} else if b.Demo != "owner" {
-				return bad("未知演示角色")
-			}
-			err := tx.QueryRow("SELECT id FROM users WHERE name=? AND invite IS NULL", name).Scan(&id)
-			if errors.Is(err, sql.ErrNoRows) {
-				res, err := tx.Exec("INSERT INTO users(name,role) VALUES(?,?)", name, role)
-				if err != nil {
-					return err
-				}
-				id, err = res.LastInsertId()
-				if err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-		} else {
-			err := tx.QueryRow("SELECT id FROM users WHERE invite=?", digest(strings.TrimSpace(b.Code))).Scan(&id)
-			if errors.Is(err, sql.ErrNoRows) {
-				return problem{401, "登录码无效"}
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if c, err := r.Cookie("easytrade"); err == nil {
-			if _, err = tx.Exec("DELETE FROM sessions WHERE token=?", digest(c.Value)); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("DELETE FROM sessions WHERE expires<=?", time.Now().Unix()); err != nil {
-			return err
-		}
-		_, err := tx.Exec("INSERT INTO sessions VALUES(?,?,?)", digest(token), id, time.Now().Add(14*24*time.Hour).Unix())
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	http.SetCookie(w, &http.Cookie{Name: "easytrade", Value: token, Path: "/", HttpOnly: true, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteStrictMode, MaxAge: 14 * 86400})
-	jsonOut(w, true)
-	return nil
 }
 func localHost(h string) bool {
 	if host, _, err := net.SplitHostPort(h); err == nil {
@@ -171,6 +117,9 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 	if path == "/api/login" && r.Method == "POST" {
 		return s.login(w, r)
 	}
+	if path == "/api/activate" && r.Method == http.MethodPost {
+		return s.activate(w, r)
+	}
 	u, err := s.user(r)
 	if err != nil {
 		return err
@@ -178,6 +127,9 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 	if path == "/api/session" && r.Method == "GET" {
 		jsonOut(w, u)
 		return nil
+	}
+	if u.NeedsSetup && path != "/api/logout" {
+		return problem{403, "请先设置账号密码"}
 	}
 	if path == "/api/decisions" && r.Method == http.MethodGet {
 		q := r.URL.Query()
@@ -303,6 +255,7 @@ func main() {
 	demo := flag.Bool("demo", false, "enable local demo profiles")
 	invite := flag.String("invite", "", "create a local account: owner or reader")
 	initOwner := flag.Bool("init-owner", false, "create the first private owner if none exists")
+	reset := flag.String("reset-password", "", "issue a one-time setup code for a login username")
 	name := flag.String("name", "", "account display name")
 	noteFile := flag.String("zone-notes", "", "optional dated analyst zone editions (JSON)")
 	flag.Parse()
@@ -327,6 +280,17 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	if *reset != "" {
+		if *invite != "" || *initOwner {
+			log.Fatal("use -reset-password on its own")
+		}
+		code, err := resetPassword(db, *reset)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(code)
+		return
+	}
 	if *invite != "" || *initOwner {
 		if *initOwner {
 			if *invite != "" {
@@ -343,7 +307,7 @@ func main() {
 		}
 		stmt := "INSERT INTO users(name,role,invite) SELECT ?,?,?"
 		if *initOwner {
-			stmt += " WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='owner' AND invite IS NOT NULL)"
+			stmt += " WHERE NOT EXISTS (SELECT 1 FROM users u LEFT JOIN password_accounts a ON u.id=a.user_id WHERE u.role='owner' AND (u.invite IS NOT NULL OR a.user_id IS NOT NULL))"
 		}
 		result, err := db.Exec(stmt, *name, *invite, digest(key))
 		if err != nil {

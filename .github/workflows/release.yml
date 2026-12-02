@@ -31,28 +31,35 @@ jobs:
           tar -xzf release/easytrade-linux-amd64.tar.gz -C "$unpack"
           cd "$unpack"
           sudo sh install.sh "$GITHUB_REF_NAME" > first-run.log
-          grep -q '首次登录码' first-run.log
+          grep -q '首次设置码' first-run.log
           pid=$(systemctl show easytrade --property=MainPID --value)
           sudo sh install.sh "$GITHUB_REF_NAME" > repeat-run.log
           grep -q '已是当前版本' repeat-run.log
-          if grep -q '首次登录码' repeat-run.log; then exit 1; fi
+          if grep -q '首次设置码' repeat-run.log; then exit 1; fi
           test "$pid" = "$(systemctl show easytrade --property=MainPID --value)"
           # Change a static asset only in the test installation.
           echo 'upgrade check' > dist/upgrade-check.txt
           sudo sh install.sh test-upgrade > upgrade.log
           test "$(curl -fsS http://127.0.0.1:8787/upgrade-check.txt)" = 'upgrade check'
-          if grep -q '首次登录码' upgrade.log; then exit 1; fi
+          if grep -q '首次设置码' upgrade.log; then exit 1; fi
           python3 - <<'PY'
           import json, urllib.request
           from pathlib import Path
-          line = next(s for s in Path('first-run.log').read_text().splitlines() if s.startswith('首次登录码'))
+          line = next(s for s in Path('first-run.log').read_text().splitlines() if s.startswith('首次设置码'))
           code = line.split('：', 1)[1]
-          req = urllib.request.Request('http://127.0.0.1:8787/api/login',
-                                       data=json.dumps({'Code': code}).encode(),
-                                       headers={'Content-Type': 'application/json'})
-          with urllib.request.urlopen(req) as response:
-              assert response.status == 200
+          import secrets
+          credentials = {'Username': 'installer-check', 'Password': secrets.token_urlsafe(24)}
+          def post(path, payload):
+              req = urllib.request.Request('http://127.0.0.1:8787/api/'+path,
+                                           data=json.dumps(payload).encode(),
+                                           headers={'Content-Type': 'application/json'})
+              with urllib.request.urlopen(req) as response:
+                  assert response.status == 200
+          post('activate', {**credentials, 'Code': code})
+          post('login', credentials)
           PY
+          sudo sh install.sh test-upgrade > activated-repeat.log
+          if grep -q '首次设置码' activated-repeat.log; then exit 1; fi
       - name: Publish installers and checksums
         env:
           GH_TOKEN: ${{ github.token }}

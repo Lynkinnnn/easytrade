@@ -5,7 +5,7 @@ export type Bar = {
   Low: number
   Close: number
 }
-export type User = { ID: number; Name: string; Role: string }
+export type User = { ID: number; Name: string; Role: string; Username?: string; NeedsSetup?: boolean }
 export type PriceZone = {
   Low: number
   High: number

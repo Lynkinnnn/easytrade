@@ -76,5 +76,5 @@ else
 fi
 code=$(runuser -u easytrade -- "$current/easytrade" -db /var/lib/easytrade/easytrade.db -init-owner)
 if [ -n "$code" ]; then
-  printf '首次登录码（请保存）：%s\n' "$code"
+  printf '首次设置码（请保存，用于设置账号密码）：%s\n' "$code"
 fi
