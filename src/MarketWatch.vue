@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import DecisionPanel from './DecisionPanel.vue'
 import type { Signal } from './decision'
 import MarketChart from './MarketChart.vue'
+import { useDailyIndicators } from './useDailyIndicators'
 import ZoneList from './ZoneList.vue'
 import DailyReview from './DailyReview.vue'
 import MomentumPanel from './MomentumPanel.vue'
@@ -57,7 +58,7 @@ type LevelAlert = {
   Price: number
 }
 type Inbox = { Following: string[]; Alerts: LevelAlert[] }
-defineProps<{ review: boolean }>()
+const props = defineProps<{ review: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const market = ref<Market>(),
   latest = ref<References>(),
@@ -74,6 +75,13 @@ const pausedLevels = computed(() => {
 })
 const activeZones = computed(() =>
   pausedLevels.value ? [] : (levels.value?.Zones ?? []),
+)
+
+const indicatorDay = computed(() =>
+  props.review || pausedLevels.value ? 0 : (levels.value?.BaseDay ?? 0),
+)
+const { points, error: indicatorError, retry: retryIndicators } = useDailyIndicators(
+  () => symbol.value, () => indicatorDay.value, () => emit('expired'),
 )
 
 const inbox = ref<Inbox>(),
@@ -389,6 +397,7 @@ onBeforeUnmount(() => {
             v-if="selected.Bars.length"
             :key="symbol"
             :bars="selected.Bars"
+            :points="points"
             :zones="activeZones"
             :symbol="symbol"
           />
@@ -419,11 +428,12 @@ onBeforeUnmount(() => {
           </section>
           <MomentumPanel
             v-if="!pausedLevels"
-            :symbol="symbol"
-            :through="levels?.BaseDay ?? 0"
+            :points="points"
+            :error="indicatorError"
+            :through="indicatorDay"
             :quote="selected.Price"
             :zones="activeZones"
-            @expired="emit('expired')"
+            @retry="retryIndicators"
           />
         </template>
         <div v-else class="empty" role="status">

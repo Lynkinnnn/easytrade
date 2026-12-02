@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import DecisionPanel from './DecisionPanel.vue'
 import MarketChart from './MarketChart.vue'
+import { useDailyIndicators } from './useDailyIndicators'
 import ZoneList from './ZoneList.vue'
 import MomentumPanel from './MomentumPanel.vue'
 import PublicRecords from './PublicRecords.vue'
@@ -33,6 +34,10 @@ const index = computed(() => {
 })
 const day = computed(() => sessions.value[index.value])
 const emit = defineEmits<{ expired: [] }>()
+const indicatorDay = computed(() => sessions.value[index.value - 1]?.Time ?? 0)
+const { points, error: indicatorError, retry: retryIndicators } = useDailyIndicators(
+  () => props.symbol, () => indicatorDay.value, () => emit('expired'),
+)
 const barsToDate = computed(() => sessions.value.slice(0, index.value + 1))
 const zones = ref<PriceZone[]>(),
   issue = ref('')
@@ -99,6 +104,7 @@ function step(offset: number) {
           :key="day.Time"
           :symbol="symbol"
           :bars="barsToDate"
+          :points="points"
           :zones="zones"
         />
         <p class="source">
@@ -118,12 +124,13 @@ function step(offset: number) {
       </section>
     </div>
     <MomentumPanel
-      :symbol="symbol"
-      :through="sessions[index - 1]?.Time ?? 0"
+      :points="points"
+      :error="indicatorError"
+      :through="indicatorDay"
       :zones="zones ?? []"
       :quote="day.Close"
       review
-      @expired="emit('expired')"
+      @retry="retryIndicators"
     />
     <DecisionPanel :symbol="symbol" :day="day.Time" @expired="emit('expired')" />
     <PublicRecords :symbol="symbol" :before="sessionDate(day.Time)" />

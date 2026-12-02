@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import MacdChart from './MacdChart.vue'
+import { computed } from 'vue'
 import {
   biasLabel,
   price,
-  request,
   sessionDate,
   zonePosition,
   zoneRange,
@@ -13,40 +11,15 @@ import {
 } from './model'
 
 const props = defineProps<{
-  symbol: string
+  points?: IndicatorPoint[]
+  error: boolean
   through: number
   zones: PriceZone[]
   quote: number
   review?: boolean
 }>()
-const emit = defineEmits<{ expired: [] }>()
-const points = ref<IndicatorPoint[]>(),
-  error = ref(false),
-  retry = ref(0)
-watch(
-  () => [props.symbol, props.through, retry.value] as const,
-  async ([symbol, end], _, onCleanup) => {
-    let active = true
-    onCleanup(() => {
-      active = false
-    })
-    points.value = undefined
-    error.value = false
-    if (!end) return
-    try {
-      const result = await request<IndicatorPoint[]>(
-        'indicators?symbol=' + encodeURIComponent(symbol) + '&day=' + end,
-      )
-      if (active) points.value = result
-    } catch (e) {
-      if (!active) return
-      if ((e as { status?: number }).status === 401) emit('expired')
-      else error.value = true
-    }
-  },
-  { immediate: true },
-)
-const last = computed(() => points.value?.at(-1))
+const emit = defineEmits<{ retry: [] }>()
+const last = computed(() => props.points?.at(-1))
 const nearest = computed(() => {
   const distance = (z: PriceZone) =>
     Math.max(z.Low - props.quote, props.quote - z.High, 0)
@@ -128,13 +101,6 @@ const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
       <p v-if="emaZone" class="reading">
         20 日指数均线落在 {{ zoneRange(emaZone) }} 区间内。
       </p>
-      <template v-if="points && last.Histogram !== null">
-        <div class="macd-legend">
-          <span>快线 DIF {{ number(last.DIF) }}</span
-          ><span>信号线 DEA {{ number(last.DEA) }}</span>
-        </div>
-        <MacdChart :points="points" />
-      </template>
       <details>
         <summary>判断规则与计算口径</summary>
         <p>
@@ -146,7 +112,7 @@ const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
       </details>
     </template>
     <p v-else-if="error" role="status">
-      指标暂时无法读取。 <button @click="retry++">重试</button>
+      指标暂时无法读取。 <button @click="emit('retry')">重试</button>
     </p>
     <p v-else role="status">
       {{ through ? '正在读取已收盘指标…' : '尚无可用于判断的前序收盘数据。' }}
@@ -161,7 +127,6 @@ const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
   border-radius: 8px;
 }
 header,
-.macd-legend,
 dl {
   display: flex;
   gap: 5px 16px;
@@ -173,8 +138,7 @@ header {
 }
 small,
 dt,
-details,
-.macd-legend {
+details {
   color: var(--muted);
   font-size: 0.78rem;
 }
@@ -197,20 +161,6 @@ dl {
 dd {
   font-weight: 650;
   margin-top: 2px;
-}
-.macd-legend {
-  margin-top: 8px;
-}
-.macd-legend span::before {
-  display: inline-block;
-  content: '';
-  width: 15px;
-  height: 2px;
-  margin: 0 5px 3px 0;
-  background: #18715c;
-}
-.macd-legend span + span::before {
-  background: #a3681e;
 }
 summary {
   cursor: pointer;

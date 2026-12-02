@@ -1,23 +1,112 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import {
   createChart,
   type IPrimitivePaneRenderer,
   CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
+  CrosshairMode,
   ColorType,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { type Bar, type PriceZone, zoneRange } from './model'
+import {
+  type Bar,
+  type IndicatorPoint,
+  type PriceZone,
+  price,
+  sessionDate,
+  zoneRange,
+} from './model'
 const props = defineProps<{
   zones?: PriceZone[]
   bars: Bar[]
   symbol: string
+  points?: IndicatorPoint[]
 }>()
 const el = ref<HTMLElement>()
-let chart: IChartApi, series: ISeriesApi<'Candlestick'>, ro: ResizeObserver
+let chart: IChartApi, series: ISeriesApi<'Candlestick'>
+let macd:
+  | {
+      histogram: ISeriesApi<'Histogram'>
+      dif: ISeriesApi<'Line'>
+      dea: ISeriesApi<'Line'>
+    }
+  | undefined
+const candlesByDay = computed(() => new Map(props.bars.map((b) => [b.Time, b])))
+const indicators = computed(() =>
+  (props.points ?? []).flatMap((p) => {
+    if (
+      !candlesByDay.value.has(p.Day) ||
+      p.DIF == null ||
+      p.DEA == null ||
+      p.Histogram == null
+    )
+      return []
+    return [
+      {
+        time: p.Day as UTCTimestamp,
+        dif: p.DIF,
+        dea: p.DEA,
+        histogram: p.Histogram,
+      },
+    ]
+  }),
+)
+const hoveredDay = ref<number>()
+const readoutDay = computed(
+  () =>
+    hoveredDay.value ??
+    indicators.value.at(-1)?.time ??
+    props.bars.at(-1)?.Time,
+)
+const candle = computed(() => candlesByDay.value.get(readoutDay.value ?? 0))
+const indicator = computed(() =>
+  indicators.value.find((p) => p.time === readoutDay.value),
+)
 let fitted = false
+function renderMacd() {
+  if (!chart) return
+  const rows = indicators.value
+  if (!rows.length) {
+    if (macd) {
+      chart.removeSeries(macd.histogram)
+      chart.removeSeries(macd.dif)
+      chart.removeSeries(macd.dea)
+      macd = undefined
+    }
+    return
+  }
+  if (!macd) {
+    const options = { priceLineVisible: false, lastValueVisible: false }
+    macd = {
+      histogram: chart.addSeries(HistogramSeries, options, 1),
+      dif: chart.addSeries(
+        LineSeries,
+        { ...options, color: '#18715c', lineWidth: 2 },
+        1,
+      ),
+      dea: chart.addSeries(
+        LineSeries,
+        { ...options, color: '#a3681e', lineWidth: 2 },
+        1,
+      ),
+    }
+    chart.panes()[0].setStretchFactor(7)
+    chart.panes()[1].setStretchFactor(3)
+  }
+  macd.histogram.setData(
+    rows.map((p) => ({
+      time: p.time,
+      value: p.histogram,
+      color: p.histogram >= 0 ? '#87bba7' : '#db9d90',
+    })),
+  )
+  macd.dif.setData(rows.map((p) => ({ time: p.time, value: p.dif })))
+  macd.dea.setData(rows.map((p) => ({ time: p.time, value: p.dea })))
+}
 function render() {
   if (!chart || !el.value) return
   series.setData(
@@ -37,11 +126,13 @@ function render() {
 onMounted(() => {
   if (!el.value) return
   chart = createChart(el.value, {
+    autoSize: true,
     layout: {
       background: { type: ColorType.Solid, color: '#fff' },
       textColor: '#576863',
       fontFamily: 'Arial, sans-serif',
       attributionLogo: true,
+      panes: { separatorColor: '#d6e0db', enableResize: false },
     },
     grid: { vertLines: { color: '#f0f3f1' }, horzLines: { color: '#edf1ef' } },
     rightPriceScale: {
@@ -54,6 +145,7 @@ onMounted(() => {
       borderColor: '#dee6e1',
     },
     localization: { dateFormat: 'yyyy-MM-dd' },
+    crosshair: { mode: CrosshairMode.Normal },
     handleScroll: { vertTouchDrag: false },
   })
   series = chart.addSeries(CandlestickSeries, {
@@ -128,26 +220,94 @@ onMounted(() => {
       }
     },
   })
-  ro = new ResizeObserver(() => {
-    if (el.value) {
-      chart.resize(el.value.clientWidth, el.value.clientHeight)
-      chart.timeScale().fitContent()
-    }
+  chart.subscribeCrosshairMove(({ time }) => {
+    hoveredDay.value = typeof time === 'number' ? time : undefined
   })
-  ro.observe(el.value)
   render()
+  renderMacd()
 })
 watch(() => [props.bars, props.zones], render)
+watch(indicators, renderMacd)
 onBeforeUnmount(() => {
-  ro?.disconnect()
   chart?.remove()
 })
 </script>
 <template>
-  <div
-    ref="el"
-    class="chart"
-    role="img"
-    :aria-label="symbol + ' 腾讯证券历史日 K 线'"
-  ></div>
+  <figure class="market-figure">
+    <figcaption v-if="candle" class="chart-readout">
+      <span>{{ sessionDate(candle.Time) }}</span>
+      <span
+        >K 线价 <b>{{ price(candle.Close) }}</b></span
+      >
+      <template v-if="indicators.length">
+        <span class="dif"
+          >DIF <b>{{ indicator?.dif.toFixed(2) ?? '—' }}</b></span
+        >
+        <span class="dea"
+          >DEA <b>{{ indicator?.dea.toFixed(2) ?? '—' }}</b></span
+        >
+        <span
+          >MACD 柱 <b>{{ indicator?.histogram.toFixed(2) ?? '—' }}</b></span
+        >
+      </template>
+      <span v-else-if="points">MACD 样本不足</span>
+    </figcaption>
+    <div
+      ref="el"
+      class="chart"
+      :class="{ 'with-macd': indicators.length }"
+      role="img"
+      :aria-label="
+        symbol +
+        (indicators.length
+          ? ' 日 K 线与 MACD，共用日期轴'
+          : ' 腾讯证券历史日 K 线')
+      "
+    ></div>
+  </figure>
 </template>
+<style scoped>
+.market-figure {
+  margin: 0;
+  min-width: 0;
+}
+.chart.with-macd {
+  height: clamp(370px, 43vw, 510px);
+}
+.chart-readout {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 13px;
+  padding: 2px 16px 7px;
+  color: var(--muted);
+  font-size: 0.77rem;
+  font-variant-numeric: tabular-nums;
+}
+.chart-readout span {
+  white-space: nowrap;
+}
+.chart-readout b {
+  font-weight: 600;
+}
+.dif::before,
+.dea::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  margin: 0 4px 3px 0;
+  border-top: 2px solid #18715c;
+}
+.dea::before {
+  border-color: #a3681e;
+}
+@media (max-width: 720px) {
+  .chart.with-macd {
+    height: 355px;
+  }
+  .chart-readout {
+    padding-inline: 10px;
+    gap: 2px 10px;
+  }
+}
+</style>
