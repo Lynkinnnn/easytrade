@@ -31,35 +31,45 @@ jobs:
           tar -xzf release/easytrade-linux-amd64.tar.gz -C "$unpack"
           cd "$unpack"
           sudo sh install.sh "$GITHUB_REF_NAME" > first-run.log
-          grep -q '首次设置码' first-run.log
+          grep -q '管理员初始密码' first-run.log
           pid=$(systemctl show easytrade --property=MainPID --value)
           sudo sh install.sh "$GITHUB_REF_NAME" > repeat-run.log
           grep -q '已是当前版本' repeat-run.log
-          if grep -q '首次设置码' repeat-run.log; then exit 1; fi
+          if grep -q '管理员初始密码' repeat-run.log; then exit 1; fi
           test "$pid" = "$(systemctl show easytrade --property=MainPID --value)"
           # Change a static asset only in the test installation.
           echo 'upgrade check' > dist/upgrade-check.txt
           sudo sh install.sh test-upgrade > upgrade.log
           test "$(curl -fsS http://127.0.0.1:8787/upgrade-check.txt)" = 'upgrade check'
-          if grep -q '首次设置码' upgrade.log; then exit 1; fi
+          if grep -q '管理员初始密码' upgrade.log; then exit 1; fi
           python3 - <<'PY'
-          import json, urllib.request
+          import http.cookiejar, json, secrets, urllib.request
           from pathlib import Path
-          line = next(s for s in Path('first-run.log').read_text().splitlines() if s.startswith('首次设置码'))
-          code = line.split('：', 1)[1]
-          import secrets
-          credentials = {'Username': 'installer-check', 'Password': secrets.token_urlsafe(24)}
+          base = 'http://127.0.0.1:8787/api/'
+          client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
           def post(path, payload):
-              req = urllib.request.Request('http://127.0.0.1:8787/api/'+path,
-                                           data=json.dumps(payload).encode(),
+              req = urllib.request.Request(base+path, data=json.dumps(payload).encode(),
                                            headers={'Content-Type': 'application/json'})
-              with urllib.request.urlopen(req) as response:
+              with client.open(req) as response:
                   assert response.status == 200
-          post('activate', {**credentials, 'Code': code})
-          post('login', credentials)
+          def role():
+              with client.open(base+'session') as response:
+                  return json.load(response)['Role']
+          lines = Path('first-run.log').read_text().splitlines()
+          password = next(s.split('：',1)[1] for s in lines if s.startswith('管理员初始密码：'))
+          assert '管理员账号：admin' in lines
+          post('login', {'Username':'admin', 'Password':password})
+          assert role() == 'owner'
+          post('logout', {})
+          reader = {'Username':'installer-check', 'Password':secrets.token_urlsafe(24)}
+          post('register', reader)
+          assert role() == 'reader'
+          post('logout', {})
+          post('login', reader)
+          assert role() == 'reader'
           PY
           sudo sh install.sh test-upgrade > activated-repeat.log
-          if grep -q '首次设置码' activated-repeat.log; then exit 1; fi
+          if grep -q '管理员初始密码' activated-repeat.log; then exit 1; fi
       - name: Publish installers and checksums
         env:
           GH_TOKEN: ${{ github.token }}

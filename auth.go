@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -78,6 +79,39 @@ func (g *passwordGuard) end(id int64, success bool) {
 
 func passwordKey(password string, salt []byte) ([]byte, error) {
 	return pbkdf2.Key(sha256.New, password, salt, 600000, 32)
+}
+
+func validateCredentials(name, password string) error {
+	if !validLoginName(name) {
+		return bad("账号可用 1–48 个字母、汉字、数字、点、短横线或下划线")
+	}
+	if n := utf8.RuneCountInString(password); n < 12 || n > 128 {
+		return bad("密码长度须为 12–128 个字符")
+	}
+	return nil
+}
+
+type passwordHash struct{ salt, key []byte }
+
+func hashPassword(password string) (passwordHash, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return passwordHash{}, err
+	}
+	key, err := passwordKey(password, salt)
+	return passwordHash{salt, key}, err
+}
+
+func savePassword(tx *sql.Tx, id int64, name string, hash passwordHash) error {
+	var taken bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM password_accounts WHERE username=? AND user_id<>?)", name, id).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return problem{409, "该账号名已被使用，请换一个"}
+	}
+	_, err := tx.Exec("INSERT INTO password_accounts(user_id,username,salt,verifier) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,salt=excluded.salt,verifier=excluded.verifier", id, name, hash.salt, hash.key)
+	return err
 }
 
 func (s *server) startSession(w http.ResponseWriter, r *http.Request, identify func(*sql.Tx) (int64, error)) error {
@@ -174,17 +208,45 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) error {
 	})
 }
 
+func (s *server) register(w http.ResponseWriter, r *http.Request) error {
+	var b struct{ Username, Password string }
+	if err := body(w, r, &b); err != nil {
+		return err
+	}
+	name := loginName(b.Username)
+	if err := validateCredentials(name, b.Password); err != nil {
+		return err
+	}
+	if name == "admin" {
+		return bad("admin 是管理员保留账号，请换一个")
+	}
+	// A shared quota caps public signups on the small VPS, including successes.
+	const signupBucket = -1
+	if err := s.passwords.begin(signupBucket); err != nil {
+		return err
+	}
+	defer s.passwords.end(signupBucket, false)
+	hash, err := hashPassword(b.Password)
+	if err != nil {
+		return err
+	}
+	return s.startSession(w, r, func(tx *sql.Tx) (int64, error) {
+		var id int64
+		if err := tx.QueryRow("INSERT INTO users(name,role) VALUES(?,'reader') RETURNING id", name).Scan(&id); err != nil {
+			return 0, err
+		}
+		return id, savePassword(tx, id, name, hash)
+	})
+}
+
 func (s *server) activate(w http.ResponseWriter, r *http.Request) error {
 	var b struct{ Code, Username, Password string }
 	if err := body(w, r, &b); err != nil {
 		return err
 	}
 	name := loginName(b.Username)
-	if !validLoginName(name) {
-		return bad("账号可用 1–48 个字母、汉字、数字、点、短横线或下划线")
-	}
-	if n := utf8.RuneCountInString(b.Password); n < 12 || n > 128 {
-		return bad("密码长度须为 12–128 个字符")
+	if err := validateCredentials(name, b.Password); err != nil {
+		return err
 	}
 	code := digest(strings.TrimSpace(b.Code))
 	var id int64
@@ -200,11 +262,7 @@ func (s *server) activate(w http.ResponseWriter, r *http.Request) error {
 	}
 	success := false
 	defer func() { s.passwords.end(id, success) }()
-	salt := make([]byte, 16)
-	if _, err = rand.Read(salt); err != nil {
-		return err
-	}
-	key, err := passwordKey(b.Password, salt)
+	hash, err := hashPassword(b.Password)
 	if err != nil {
 		return err
 	}
@@ -220,15 +278,7 @@ func (s *server) activate(w http.ResponseWriter, r *http.Request) error {
 		if n != 1 {
 			return 0, invalidCode
 		}
-		var taken bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM password_accounts WHERE username=? AND user_id<>?)", name, id).Scan(&taken); err != nil {
-			return 0, err
-		}
-		if taken {
-			return 0, problem{409, "该账号名已被使用，请换一个"}
-		}
-		_, err = tx.Exec("INSERT INTO password_accounts(user_id,username,salt,verifier) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,salt=excluded.salt,verifier=excluded.verifier", id, name, salt, key)
-		if err != nil {
+		if err = savePassword(tx, id, name, hash); err != nil {
 			return 0, err
 		}
 		_, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", id)
@@ -236,6 +286,57 @@ func (s *server) activate(w http.ResponseWriter, r *http.Request) error {
 	})
 	success = err == nil
 	return err
+}
+
+// The installer calls this on the server. Reuse the original private owner
+// so subscriptions survive upgrades. Demo profiles are never candidates.
+func initAdmin(db *sql.DB) (string, string, error) {
+	password, err := secret()
+	if err != nil {
+		return "", "", err
+	}
+	var name string
+	err = transaction(db, func(tx *sql.Tx) error {
+		const owners = " FROM users u LEFT JOIN password_accounts a ON a.user_id=u.id WHERE u.role='owner' AND (u.invite IS NOT NULL OR a.user_id IS NOT NULL)"
+		// Take the write lock before selecting the owner, including on repeat installs.
+		if _, err := tx.Exec("INSERT INTO users(name,role,invite) SELECT '维护者','owner',? WHERE NOT EXISTS (SELECT 1"+owners+")", digest(password)); err != nil {
+			return err
+		}
+		var id int64
+		if err := tx.QueryRow("SELECT u.id,coalesce(a.username,'')"+owners+" ORDER BY coalesce(a.username='admin',0) DESC,u.id LIMIT 1").Scan(&id, &name); err != nil {
+			return err
+		}
+		if name != "" {
+			password = ""
+			return nil
+		}
+		hash, err := hashPassword(password)
+		if err != nil {
+			return err
+		}
+		name = "admin"
+		for suffix := 2; ; suffix++ {
+			err = savePassword(tx, id, name, hash)
+			var p problem
+			if !errors.As(err, &p) || p.status != http.StatusConflict {
+				break
+			}
+			// An older installation may already have a reader named admin.
+			name = fmt.Sprintf("admin-%d", suffix)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE users SET invite=NULL WHERE id=?", id); err != nil {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", id)
+		return err
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return name, password, nil
 }
 
 // Recovery is available to the administrator on the VPS. Keep the user ID,

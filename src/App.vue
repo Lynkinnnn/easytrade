@@ -17,15 +17,13 @@ const account = ref<User>(),
   username = ref(''),
   password = ref(''),
   confirmation = ref(''),
-  settingUp = ref(false),
+  authMode = ref<'login' | 'register' | 'activate'>('login'),
   accountMenu = ref(false)
 const isOwner = computed(() => account.value?.Role === 'owner')
-const setup = computed(
-  () => settingUp.value || account.value?.NeedsSetup === true,
-)
+const setup = computed(() => authMode.value !== 'login')
 const signedIn = computed(() => !!account.value && !account.value.NeedsSetup)
-function chooseSetup(value: boolean) {
-  settingUp.value = value
+function chooseMode(value: typeof authMode.value) {
+  authMode.value = value
   code.value = password.value = confirmation.value = error.value = ''
 }
 function syncView() {
@@ -42,7 +40,7 @@ function switchMode(next: 'quotes' | 'history') {
 function leave() {
   account.value = undefined
   username.value = ''
-  chooseSetup(false)
+  chooseMode('login')
   accountMenu.value = false
 }
 async function readSession() {
@@ -72,12 +70,12 @@ async function login(role?: string) {
         Username: username.value.trim(),
         Password: password.value,
       }
-      if (setup.value)
+      if (authMode.value === 'activate')
         await request('activate', { ...credentials, Code: code.value.trim() })
-      else await request('login', credentials)
+      else await request(authMode.value, credentials)
     }
     account.value = undefined
-    chooseSetup(false)
+    chooseMode('login')
     await readSession()
     accountMenu.value = false
   } catch (e) {
@@ -162,15 +160,21 @@ onBeforeUnmount(() => {
   <main v-if="!signedIn" class="signin panel">
     <h1>
       {{
-        !ready ? '正在载入盯盘台' : setup ? '设置账号密码' : '登录 EasyTrade'
+        !ready
+          ? '正在载入盯盘台'
+          : authMode === 'register'
+            ? '注册账号'
+            : authMode === 'activate'
+              ? '找回或迁移账号'
+              : '登录 EasyTrade'
       }}
     </h1>
     <template v-if="ready">
-      <p v-if="setup">
-        旧版用户填写原登录码。首次开通或忘记密码时，请向维护者领取一次性设置码。
+      <p v-if="authMode === 'activate'">
+        忘记密码时，请向管理员领取重置码。迁移旧账号可填写原登录码。
       </p>
       <form @submit.prevent="login()">
-        <label v-if="setup"
+        <label v-if="authMode === 'activate'"
           >设置码<input
             v-model="code"
             type="password"
@@ -208,16 +212,40 @@ onBeforeUnmount(() => {
         /></label>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <button class="primary" :disabled="busy">
-          {{ busy ? '请稍候…' : setup ? '保存并登录' : '登录' }}
+          {{
+            busy
+              ? '请稍候…'
+              : authMode === 'register'
+                ? '注册并登录'
+                : authMode === 'activate'
+                  ? '保存并登录'
+                  : '登录'
+          }}
         </button>
       </form>
       <button
-        v-if="!account?.NeedsSetup"
+        v-if="!setup"
         class="auth-link"
         :disabled="busy"
-        @click="chooseSetup(!settingUp)"
+        @click="chooseMode('register')"
       >
-        {{ setup ? '返回账号密码登录' : '首次设置或重置密码' }}
+        注册账号
+      </button>
+      <button
+        v-if="!setup"
+        class="auth-link"
+        :disabled="busy"
+        @click="chooseMode('activate')"
+      >
+        找回或迁移账号
+      </button>
+      <button
+        v-else
+        class="auth-link"
+        :disabled="busy"
+        @click="chooseMode('login')"
+      >
+        返回账号密码登录
       </button>
       <button
         v-if="demo && !setup"

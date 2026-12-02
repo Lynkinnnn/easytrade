@@ -117,6 +117,9 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 	if path == "/api/login" && r.Method == "POST" {
 		return s.login(w, r)
 	}
+	if path == "/api/register" && r.Method == http.MethodPost {
+		return s.register(w, r)
+	}
 	if path == "/api/activate" && r.Method == http.MethodPost {
 		return s.activate(w, r)
 	}
@@ -255,6 +258,7 @@ func main() {
 	demo := flag.Bool("demo", false, "enable local demo profiles")
 	invite := flag.String("invite", "", "create a local account: owner or reader")
 	initOwner := flag.Bool("init-owner", false, "create the first private owner if none exists")
+	bootstrap := flag.Bool("init-admin", false, "initialize the primary administrator and print its generated password once")
 	reset := flag.String("reset-password", "", "issue a one-time setup code for a login username")
 	name := flag.String("name", "", "account display name")
 	noteFile := flag.String("zone-notes", "", "optional dated analyst zone editions (JSON)")
@@ -280,6 +284,20 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	if *bootstrap {
+		if *invite != "" || *initOwner || *reset != "" {
+			log.Fatal("use -init-admin on its own")
+		}
+		username, password, err := initAdmin(db)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("管理员账号：" + username)
+		if password != "" {
+			fmt.Println("管理员初始密码：" + password)
+		}
+		return
+	}
 	if *reset != "" {
 		if *invite != "" || *initOwner {
 			log.Fatal("use -reset-password on its own")
