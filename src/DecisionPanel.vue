@@ -1,9 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { price, request, zoneEventLabel, zoneRange } from './model'
-import { asET, diffPP, type DecisionReport } from './decision'
+import { price, request, sessionDate, zoneEventLabel, zoneRange } from './model'
+import {
+  asET,
+  diffPP,
+  vixRegime,
+  vixTime,
+  type DecisionReport,
+  type VixReading,
+} from './decision'
 const props = defineProps<{ symbol: string; day?: number; revision?: number }>()
-const emit = defineEmits<{ expired: [] }>()
+const emit = defineEmits<{
+  expired: []
+  volatility: [value: VixReading | null]
+}>()
 const view = ref<'evidence' | 'scores'>('evidence')
 const report = ref<DecisionReport>(),
   error = ref(''),
@@ -40,6 +50,7 @@ watch(
         const data = await request<DecisionReport>('decisions?' + params)
         if (!alive) return
         report.value = data
+        emit('volatility', data.VIX)
         error.value = ''
       } catch (e) {
         if (!alive) return
@@ -68,6 +79,18 @@ const vwapPosition = computed(() => {
   return '收盘等于均价'
 })
 const br = computed(() => report.value?.Breadth)
+const vix = computed(() => report.value?.VIX)
+const vixNote = computed(() => {
+  const v = vix.value
+  if (!v || v.Percentile == null) return '历史样本不足，暂时只展示指数读数。'
+  if (v.Percentile >= 75 && (v.ChangePct ?? 0) > 0)
+    return '波动预期已在近三个月高位且继续上升。触及支撑时，重点看 15 分钟收盘能否收回上沿；突破压力后，观察回踩能否守住。'
+  if (v.Percentile >= 75)
+    return '波动预期仍在近三个月高位。观察区间边缘时，结合收盘与回踩确认，单次触及可能只是价格摆动。'
+  if (v.Percentile <= 25)
+    return '波动预期处于近三个月低位。观察突破时，结合量比和上涨参与度，检查价格能否在区间外站稳。'
+  return '波动预期处于近三个月中段。判断支撑或压力时，继续看标的自身的量价和区间收盘位置。'
+})
 const covered = computed(() =>
   br.value ? br.value.Up + br.value.Down + br.value.Flat : 0,
 )
@@ -97,6 +120,53 @@ const rate = (n: number, total: number) =>
     </p>
     <p v-if="!report && !error" role="status">正在读取盘中判断…</p>
     <template v-if="report">
+      <section class="vix" aria-label="VIX 市场波动环境">
+        <h3>VIX · 市场波动环境</h3>
+        <template v-if="vix">
+          <div class="vix-line">
+            <strong>{{ price(vix.Value) }}</strong>
+            <b>{{ vixRegime(vix) }}</b>
+            <span v-if="vix.ChangePct != null"
+              >较 {{ sessionDate(vix.ComparisonDay) }} 收盘
+              {{ vix.ChangePct >= 0 ? '+' : ''
+              }}{{ vix.ChangePct.toFixed(2) }}%</span
+            >
+          </div>
+          <small
+            >{{ vix.Basis === 'close' ? 'Cboe' : 'Yahoo Finance · ^VIX' }} ·
+            {{ vixTime(vix) }}{{ vix.Stale ? ' · 留存读数' : '' }}</small
+          >
+          <p v-if="vix.Percentile != null">
+            此前 60 个交易日中，{{ vix.Percentile.toFixed(0) }}% 的 VIX
+            收盘值低于或等于这个读数。
+          </p>
+          <p>{{ vixNote }}</p>
+          <small v-if="vix.Stale || vix.Basis === 'close'"
+            >以上判断对应所示行情时间。盘中确认请结合更新的 VIX 报价。</small
+          >
+        </template>
+        <p v-else class="quiet">暂无这个时点可核对的 VIX 数据。</p>
+        <details>
+          <summary>VIX 对 {{ symbol }} 有什么参考意义？</summary>
+          <p>
+            VIX 由标普 500 指数期权价格推算，衡量未来约 30
+            天的年化隐含波动率。数值反映预期波幅，涨跌方向仍需结合价格判断。{{
+              ['SPY', 'SPX'].includes(symbol)
+                ? '它与当前标的对应同一市场。'
+                : '这里将它用作美股大盘背景，当前标的有自己的波动率。'
+            }}
+          </p>
+          <p>
+            本站按此前 60 个交易日的官方收盘值划分环境，75 分位及以上为偏高，25
+            分位及以下为偏低。盘中读数使用现货指数延时行情。<a
+              href="https://www.cboe.com/tradable-products/vix"
+              target="_blank"
+              rel="noopener noreferrer"
+              >Cboe 指数说明</a
+            >
+          </p>
+        </details>
+      </section>
       <p v-if="report.Issue" class="issue">
         {{ report.Issue }}，已标注最近数据时间。
       </p>
@@ -208,6 +278,10 @@ const rate = (n: number, total: number) =>
               当时上涨 {{ s.Breadth.Up }} /
               {{ s.Breadth.Up + s.Breadth.Down + s.Breadth.Flat }} 个有报价成分
             </p>
+            <p v-if="s.VIX">
+              该信号的 VIX 参考值 {{ price(s.VIX.Value) }} ·
+              {{ vixRegime(s.VIX) }} · {{ vixTime(s.VIX) }}
+            </p>
           </details>
           <details>
             <summary>如何确认支撑与突破</summary>
@@ -302,6 +376,27 @@ const rate = (n: number, total: number) =>
   </section>
 </template>
 <style scoped>
+.vix {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #577363;
+  border-radius: 6px;
+}
+.vix-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+}
+.vix-line strong {
+  font-size: 1.55rem;
+  font-variant-numeric: tabular-nums;
+}
+.vix summary {
+  cursor: pointer;
+  margin-top: 6px;
+}
 .decisions {
   margin: 14px 16px;
   padding: 16px;

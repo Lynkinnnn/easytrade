@@ -28,6 +28,7 @@
 - **提醒成绩单**。对比首次触及、收复或回踩确认后一小时的跌破比例、回落比例和平均最大不利波动，同时显示等待确认的时间与价格变化、错过的上涨和样本数。按运行记录、真实分钟线历史回算、重大事件日筛选。历史复盘截至所选交易日收盘。分钟线与统计记录滚动保留 90 天，首次安装的历史覆盖取决于行情源可提供的范围。
 - **量价依据**。量比用当根成交量除以前 20 个已采集交易日同一时段的平均成交量，显示样本数。VWAP 用开盘以来的成交额除以成交量。SPX、NDX 的量价指标分别采用 SPY、QQQ，并标出代理 ETF 的名称和美元单位。
 - **相对强弱和上涨参与度**。用同一时刻的开盘至今涨幅比较个股、行业或主题参考 ETF 和大盘。QQQ / NDX 显示纳指 100 成分证券的涨跌平家数；SPY / SPX 使用 SPY 基金持仓与腾讯延时报价，显示覆盖数、名单日期及报价时间。历史只显示已留存的参与度快照。[Nasdaq 成分数据](https://api.nasdaq.com/api/quote/list-type/nasdaq100) · [State Street 每日持仓](https://www.ssga.com/library-content/products/fund-data/etfs/us/holdings-daily-us-en-spy.xlsx)
+- **VIX 市场环境**。首页和盘中判断显示 VIX 现货指数、行情时间、相对参考收盘的变化和此前 60 个交易日的分位。Yahoo Finance 的 `^VIX` 提供延时盘中行情，Cboe 提供官方日收盘。本站将 75 分位及以上、25 分位及以下分别标为波动预期偏高和偏低。VIX 用来解释大盘预期波幅，支撑和突破提醒沿用标的自身的确认条件。历史复盘截至股票常规时段收盘，新产生的 15 分钟区间信号留存其收盘时点对应的 VIX 背景。缺少盘中数据时显示有日期的参考值。[Cboe 指数说明](https://www.cboe.com/tradable-products/vix) · [官方日收盘](https://www.cboe.com/tradable-products/vix/vix-historical-data)
 - **事件日历**。展示未来七天的 CPI、非农就业、FOMC 决议日及所选个股的预计财报。提醒保存当时收录的当天事件；排期不全单独标识。所有时刻均为美东时间。[美国劳工统计局日历](https://www.bls.gov/schedule/) · [美联储会议日历](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm) · [Nasdaq 财报日历](https://www.nasdaq.com/market-activity/earnings)
 
 ## 本地运行

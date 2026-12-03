@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS decision_days(symbol TEXT,day INTEGER,body BLOB NOT N
 CREATE TABLE IF NOT EXISTS decision_signals(symbol TEXT,day INTEGER,zone TEXT,kind TEXT,end INTEGER,body BLOB NOT NULL,PRIMARY KEY(symbol,day,zone,kind));
 CREATE TABLE IF NOT EXISTS decision_cache(name TEXT PRIMARY KEY,fetched INTEGER,body BLOB);
 CREATE TABLE IF NOT EXISTS decision_breadth(symbol TEXT,asof INTEGER,body BLOB NOT NULL,PRIMARY KEY(symbol,asof));
+CREATE TABLE IF NOT EXISTS vix_spot(asof INTEGER PRIMARY KEY,value REAL NOT NULL);
 `
 
 type dayDecision struct {
@@ -33,6 +34,7 @@ type decisionReport struct {
 	Signals  []decisionSignal
 	Scores   []scoreRow
 	Breadth  *breadth
+	VIX      *vixReading
 	Calendar calendarInfo
 	Updating bool
 	Issue    string
@@ -49,6 +51,7 @@ type decisionService struct {
 	issues         map[string]string
 	pages          map[string]calendarPage
 	recent         map[string]map[int64]barObservation
+	vixCloses      []vixPoint
 	earningsCursor int
 }
 
@@ -88,6 +91,10 @@ func (s *decisionService) settled(symbol string, bars []decisionBar, now time.Ti
 
 func newDecisionService(db *sql.DB, ref *referenceSource) *decisionService {
 	s := &decisionService{db: db, reference: ref, client: &http.Client{Timeout: 8 * time.Second}, issues: map[string]string{}, pages: map[string]calendarPage{}}
+	var history []byte
+	if db.QueryRow("SELECT body FROM decision_cache WHERE name='vix:closes'").Scan(&history) == nil {
+		_ = json.Unmarshal(history, &s.vixCloses)
+	}
 	rows, e := db.Query("SELECT substr(name,10),body FROM decision_cache WHERE name LIKE 'calendar:%'")
 	if e == nil {
 		defer rows.Close()
@@ -203,7 +210,8 @@ func (s *decisionService) cycle(now time.Time) (map[string]string, map[string]ca
 	var wg sync.WaitGroup
 	var pages map[string]calendarPage
 	var br map[string]breadth
-	wg.Add(2)
+	wg.Add(3)
+	go func() { defer wg.Done(); s.refreshVIX(now) }()
 	go func() { defer wg.Done(); pages = s.calendars(now) }()
 	go func() { defer wg.Done(); br = s.breadths(now) }()
 	refDone := s.reference.startIfDue(referenceRefresh)
@@ -241,7 +249,7 @@ func (s *decisionService) cycle(now time.Time) (map[string]string, map[string]ca
 		}
 	}
 	cut := now.AddDate(0, 0, -90).Unix()
-	for _, q := range []string{"DELETE FROM decision_bars WHERE end<?", "DELETE FROM decision_days WHERE day<?", "DELETE FROM decision_signals WHERE day<?", "DELETE FROM decision_breadth WHERE asof<?", "DELETE FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND fetched<?"} {
+	for _, q := range []string{"DELETE FROM decision_bars WHERE end<?", "DELETE FROM decision_days WHERE day<?", "DELETE FROM decision_signals WHERE day<?", "DELETE FROM decision_breadth WHERE asof<?", "DELETE FROM vix_spot WHERE asof<?", "DELETE FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND fetched<?"} {
 		if _, err := s.db.Exec(q, cut); err != nil {
 			log.Print(err)
 		}
@@ -333,6 +341,7 @@ func (s *decisionService) recordDay(sym string, d int64, bars []decisionBar, ref
 		a := &signals[i]
 		a.Events = calendar.Events
 		a.EventClass = eventClass(calendar)
+		a.VIX = s.vixAt(a.End)
 		a.Factors = pointEvidence(sym, a.End, studies)
 		a.Sample = "历史回算"
 		age := now.Unix() - a.End
@@ -409,6 +418,12 @@ func (s *decisionService) report(sym string, day int64, sample, segment string, 
 		return r, err
 	}
 	r.Calendar = calendarFor(pages, sym, today, days)
+	vixCut := cut
+	if day > 0 {
+		date, _ := time.ParseInLocation(time.DateOnly, today, eastern)
+		vixCut = min(cut, date.Add(time.Duration(570+sessionMinutes(date.Unix()))*time.Minute).Unix())
+	}
+	r.VIX = s.vixAt(vixCut)
 	r.Breadth = s.breadthAt(sym, cut)
 	if r.Breadth != nil && day > 0 && dayOf(r.Breadth.AsOf) != day {
 		r.Breadth = nil

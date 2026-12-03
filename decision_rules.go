@@ -12,7 +12,8 @@ type decisionSignal struct {
 	Zone                                   priceZone
 	Factors                                evidence
 	Events                                 []marketEvent
-	Breadth                                *breadth `json:",omitempty"`
+	Breadth                                *breadth    `json:",omitempty"`
+	VIX                                    *vixReading `json:",omitempty"`
 	Target, RewardRisk                     *float64
 }
 

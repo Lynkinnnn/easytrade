@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import DecisionPanel from './DecisionPanel.vue'
-import type { Signal } from './decision'
+import { vixRegime, vixTime, type Signal, type VixReading } from './decision'
 import MarketChart from './MarketChart.vue'
 import { useDailyIndicators } from './useDailyIndicators'
 import ZoneList from './ZoneList.vue'
@@ -63,6 +63,7 @@ type LevelAlert = {
 }
 type Inbox = { Following: string[]; Alerts: LevelAlert[] }
 const props = defineProps<{ review: boolean }>()
+const vix = ref<VixReading | null>(null)
 const emit = defineEmits<{ expired: [] }>()
 const market = ref<Market>(),
   latest = ref<References>(),
@@ -323,7 +324,7 @@ onBeforeUnmount(() => {
           <a v-if="selected && !pausedLevels" href="#momentum"
             >看 {{ symbol }} 区间与动量</a
           >
-          <a href="#decision-panel">盘中判断与成绩单</a>
+          <a href="#decision-panel">VIX{{ vix ? ' ' + price(vix.Value) + '（' + (vix.Basis === 'close' ? '收盘' : vix.Stale ? '留存' : '延时') + '）' : '' }} · 盘中判断与成绩单</a>
           <a href="#public-records">看公开操作与持仓</a>
         </div>
       </div>
@@ -448,7 +449,7 @@ onBeforeUnmount(() => {
             }}
           </p>
         </div>
-        <DecisionPanel v-if="!review" :key="symbol" :symbol="symbol" :revision="decisionRevision" @expired="emit('expired')" />
+        <DecisionPanel v-if="!review" :key="symbol" :symbol="symbol" :revision="decisionRevision" @volatility="vix = $event" @expired="emit('expired')" />
         <div class="chartfoot">
           <span>图表 · TradingView Lightweight Charts™</span
           ><a v-if="official" :href="official" target="_blank" rel="noopener noreferrer"
@@ -529,6 +530,7 @@ onBeforeUnmount(() => {
             >
             <small>{{ a.Zone.Note }}</small>
             <small v-if="a.Decision">已收盘 15 分钟线 · {{a.Decision.EventClass}} · {{a.Decision.Factors.VolumeSymbol}} 量比 {{a.Decision.Factors.RVOL?.toFixed(2)??'—'}} · {{(a.Decision.Events??[]).map(e=>e.TimeET+' ET '+e.Name).join('、')}}</small>
+            <small v-if="a.Decision?.VIX">VIX {{ price(a.Decision.VIX.Value) }} · {{ vixRegime(a.Decision.VIX) }} · {{ vixTime(a.Decision.VIX) }}</small>
             <small v-if="a.Study"
               >触发时可见的日线 · {{ sessionDate(a.Study.Day) }} ·
               {{ biasLabel[a.Study.Bias]
