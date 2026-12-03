@@ -134,7 +134,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 	if u.NeedsSetup && path != "/api/logout" {
 		return problem{403, "请先设置账号密码"}
 	}
-	if path == "/api/decisions" && r.Method == http.MethodGet {
+	if (path == "/api/decisions" || path == "/api/intraday") && r.Method == http.MethodGet {
 		q := r.URL.Query()
 		sym := q.Get("symbol")
 		if _, _, ok := instrument(sym); !ok {
@@ -146,6 +146,14 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 			if err != nil || day <= 0 || day%86400 != 0 || day > tradingDay(time.Now()) {
 				return bad("交易日无效")
 			}
+		}
+		if path == "/api/intraday" {
+			result, err := s.decisions.chart(sym, day, time.Now())
+			if err != nil {
+				return err
+			}
+			jsonOut(w, result)
+			return nil
 		}
 		result, err := s.decisions.report(sym, day, q.Get("sample"), q.Get("segment"), time.Now())
 		if err != nil {

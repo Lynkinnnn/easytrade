@@ -35,8 +35,17 @@ const index = computed(() => {
 const day = computed(() => sessions.value[index.value])
 const emit = defineEmits<{ expired: [] }>()
 const indicatorDay = computed(() => sessions.value[index.value - 1]?.Time ?? 0)
-const { points, error: indicatorError, retry: retryIndicators } = useDailyIndicators(
-  () => props.symbol, () => indicatorDay.value, () => emit('expired'),
+const {
+  points,
+  error: indicatorError,
+  retry: retryIndicators,
+} = useDailyIndicators(
+  () => props.symbol,
+  () => day.value?.Time ?? 0,
+  () => emit('expired'),
+)
+const priorPoints = computed(() =>
+  points.value?.filter((p) => p.Day <= indicatorDay.value),
 )
 const barsToDate = computed(() => sessions.value.slice(0, index.value + 1))
 const zones = ref<PriceZone[]>(),
@@ -96,20 +105,15 @@ function step(offset: number) {
     </div>
     <div class="review-grid">
       <div class="review-plot">
-        <div class="chartlabel">
-          <span>截至 {{ sessionDate(day.Time) }} 的日 K 线</span
-          ><span>未复权</span>
-        </div>
         <MarketChart
-          :key="day.Time"
           :symbol="symbol"
           :bars="barsToDate"
           :points="points"
           :zones="zones"
+          :day="day.Time"
+          :cached="cached"
+          @expired="emit('expired')"
         />
-        <p class="source">
-          腾讯证券 · 已收盘日线<span v-if="cached"> · 本地缓存</span>
-        </p>
       </div>
       <section class="review-outcome" aria-label="当日点位复核">
         <h3>当日区间复核</h3>
@@ -124,7 +128,7 @@ function step(offset: number) {
       </section>
     </div>
     <MomentumPanel
-      :points="points"
+      :points="priorPoints"
       :error="indicatorError"
       :through="indicatorDay"
       :zones="zones ?? []"
@@ -132,7 +136,11 @@ function step(offset: number) {
       review
       @retry="retryIndicators"
     />
-    <DecisionPanel :symbol="symbol" :day="day.Time" @expired="emit('expired')" />
+    <DecisionPanel
+      :symbol="symbol"
+      :day="day.Time"
+      @expired="emit('expired')"
+    />
     <PublicRecords :symbol="symbol" :before="sessionDate(day.Time)" />
   </div>
   <p v-else class="empty">等待更多已收盘日线。</p>
@@ -164,9 +172,6 @@ function step(offset: number) {
 .review-plot {
   min-width: 0;
   padding-bottom: 10px;
-}
-.review-plot .source {
-  padding: 8px 16px 0;
 }
 .review-outcome {
   border-left: 1px solid var(--line);

@@ -390,22 +390,15 @@ onBeforeUnmount(() => {
               <br />行情时间 {{ timeET(selectedQuote?.asOf ?? selected.AsOf) }} ET
             </p>
           </div>
-          <div v-if="selected.Bars.length" class="chartlabel">
-            <span
-              >日 K 线<span v-if="selectedQuote?.isTrade"> · 腾讯证券</span><span v-if="activeZones.length">
-                · 本期观察区间</span
-              ></span
-            ><span>未复权</span>
-          </div>
           <MarketChart
-            v-if="selected.Bars.length"
-            :key="symbol"
             :bars="selected.Bars"
             :points="points"
             :zones="activeZones"
             :symbol="symbol"
+            :revision="decisionRevision"
+            :cached="selected.Cached || !!referenceError"
+            @expired="emit('expired')"
           />
-          <p v-else class="empty">已取得报价，日线暂不可用。</p>
           <section class="level-plan" aria-label="关键区间">
             <div class="level-heading">
               <h2>关键区间</h2>
