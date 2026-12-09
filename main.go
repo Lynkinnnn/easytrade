@@ -28,6 +28,7 @@ type server struct {
 	market    *marketSource
 	db        *sql.DB
 	demo      bool
+	public    bool
 	passwords passwordGuard
 }
 
@@ -75,7 +76,7 @@ func (s *server) user(r *http.Request) (User, error) {
 		return User{}, problem{401, "请先登录"}
 	}
 	var u User
-	err = s.db.QueryRow("SELECT u.id,u.name,u.role,coalesce(a.username,''),u.invite IS NOT NULL FROM sessions t JOIN users u ON t.user_id=u.id LEFT JOIN password_accounts a ON a.user_id=u.id WHERE t.token=? AND t.expires>?", digest(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Name, &u.Role, &u.Username, &u.NeedsSetup)
+	err = s.db.QueryRow("SELECT u.id,u.name,u.role,coalesce(a.username,''),u.invite IS NOT NULL FROM sessions t JOIN users u ON t.user_id=u.id LEFT JOIN password_accounts a ON a.user_id=u.id WHERE t.token=? AND t.expires>? AND u.role<>'guest'", digest(c.Value), time.Now().Unix()).Scan(&u.ID, &u.Name, &u.Role, &u.Username, &u.NeedsSetup)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, problem{401, "请重新登录"}
 	}
@@ -111,8 +112,17 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		return problem{405, "请求方法有误"}
 	}
 	if path == "/api/config" && r.Method == "GET" {
-		jsonOut(w, map[string]bool{"demo": s.demo})
+		jsonOut(w, struct {
+			Demo   bool `json:"demo"`
+			Public bool `json:"public,omitempty"`
+		}{Demo: s.demo, Public: s.public})
 		return nil
+	}
+	if s.public {
+		switch path {
+		case "/api/login", "/api/register", "/api/activate", "/api/session", "/api/logout":
+			return problem{404, "当前为免登录模式"}
+		}
 	}
 	if path == "/api/login" && r.Method == "POST" {
 		return s.login(w, r)
@@ -123,16 +133,20 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 	if path == "/api/activate" && r.Method == http.MethodPost {
 		return s.activate(w, r)
 	}
-	u, err := s.user(r)
-	if err != nil {
-		return err
-	}
-	if path == "/api/session" && r.Method == "GET" {
-		jsonOut(w, u)
-		return nil
-	}
-	if u.NeedsSetup && path != "/api/logout" {
-		return problem{403, "请先设置账号密码"}
+	var u User
+	var err error
+	if !s.public {
+		u, err = s.user(r)
+		if err != nil {
+			return err
+		}
+		if path == "/api/session" && r.Method == http.MethodGet {
+			jsonOut(w, u)
+			return nil
+		}
+		if u.NeedsSetup && path != "/api/logout" {
+			return problem{403, "请先设置账号密码"}
+		}
 	}
 	if (path == "/api/decisions" || path == "/api/intraday") && r.Method == http.MethodGet {
 		q := r.URL.Query()
@@ -212,13 +226,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		}
 		return problem{404, "该交易日暂无已收盘数据"}
 	}
-	if path == "/api/level-alerts" && r.Method == "GET" {
-		inbox, err := readLevelInbox(s.db, u.ID)
-		if err != nil {
-			return err
-		}
-		jsonOut(w, inbox)
-		return nil
+	if path == "/api/level-alerts" {
+		return s.levelAlerts(w, r, u.ID)
 	}
 	if path == "/api/logout" && r.Method == "POST" {
 		c, _ := r.Cookie("easytrade")
@@ -229,34 +238,6 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		jsonOut(w, true)
 		return nil
 	}
-	if r.Method != "POST" {
-		return problem{404, "接口不存在"}
-	}
-	if path == "/api/level-alerts" {
-		var b struct {
-			Symbol  string
-			Enabled *bool
-		}
-		if err = body(w, r, &b); err != nil {
-			return err
-		}
-		if _, _, ok := instrument(b.Symbol); !ok || b.Enabled == nil {
-			return bad("请指定标的和提醒开关")
-		}
-		if *b.Enabled {
-			_, err = s.db.Exec("INSERT INTO level_subs VALUES(?,?,?) ON CONFLICT(user_id,symbol) DO NOTHING", u.ID, b.Symbol, time.Now().Unix())
-			if err == nil {
-				s.reference.startIfDue(referenceRefresh)
-			}
-		} else {
-			_, err = s.db.Exec("DELETE FROM level_subs WHERE user_id=? AND symbol=?", u.ID, b.Symbol)
-		}
-		if err != nil {
-			return err
-		}
-		jsonOut(w, true)
-		return nil
-	}
 	return problem{404, "接口不存在"}
 }
 func main() {
@@ -264,6 +245,7 @@ func main() {
 	file := flag.String("db", "data/easytrade.db", "database file")
 	dist := flag.String("web", "dist", "web assets")
 	demo := flag.Bool("demo", false, "enable local demo profiles")
+	requireLogin := flag.Bool("require-login", os.Getenv("EASYTRADE_REQUIRE_LOGIN") == "1", "require accounts instead of public access")
 	invite := flag.String("invite", "", "create a local account: owner or reader")
 	initOwner := flag.Bool("init-owner", false, "create the first private owner if none exists")
 	bootstrap := flag.Bool("init-admin", false, "initialize the primary administrator and print its generated password once")
@@ -348,7 +330,7 @@ func main() {
 		}
 		return
 	}
-	s := &server{reference: newReferenceSource(db), market: configuredMarket(), db: db, demo: *demo}
+	s := &server{reference: newReferenceSource(db), market: configuredMarket(), db: db, demo: *demo, public: !*demo && !*requireLogin}
 	s.decisions = newDecisionService(db, s.reference)
 	go s.decisions.monitor()
 	go s.reference.monitorSubscriptions()

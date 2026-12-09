@@ -10,6 +10,7 @@ function currentView() {
 const mode = ref(currentView())
 const account = ref<User>(),
   demo = ref(false),
+  publicAccess = ref(false),
   ready = ref(false),
   busy = ref(false),
   error = ref(''),
@@ -21,7 +22,7 @@ const account = ref<User>(),
   accountMenu = ref(false)
 const isOwner = computed(() => account.value?.Role === 'owner')
 const setup = computed(() => authMode.value !== 'login')
-const signedIn = computed(() => !!account.value && !account.value.NeedsSetup)
+const canView = computed(() => publicAccess.value || (!!account.value && !account.value.NeedsSetup))
 function chooseMode(value: typeof authMode.value) {
   authMode.value = value
   code.value = password.value = confirmation.value = error.value = ''
@@ -101,7 +102,10 @@ onMounted(async () => {
   window.addEventListener('popstate', syncView)
   window.addEventListener('keydown', esc)
   try {
-    demo.value = (await request<{ demo: boolean }>('config')).demo
+    const config = await request<{ demo: boolean; public?: boolean }>('config')
+    demo.value = config.demo
+    publicAccess.value = !!config.public
+    if (publicAccess.value) return
     await readSession()
     if (account.value?.NeedsSetup) username.value = account.value.Username ?? ''
   } catch (e) {
@@ -122,7 +126,7 @@ onBeforeUnmount(() => {
         <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span
         >EasyTrade
       </div>
-      <nav v-if="signedIn" aria-label="主导航">
+      <nav v-if="canView" aria-label="主导航">
         <button
           :class="{ active: mode === 'quotes' }"
           :aria-current="mode === 'quotes' ? 'page' : undefined"
@@ -157,7 +161,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </header>
-  <main v-if="!signedIn" class="signin panel">
+  <main v-if="!canView" class="signin panel">
     <h1>
       {{
         !ready
@@ -261,6 +265,7 @@ onBeforeUnmount(() => {
     v-else
     :key="account?.ID"
     :review="mode === 'history'"
+    :public-access="publicAccess"
     @expired="leave"
   />
 </template>

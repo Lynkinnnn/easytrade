@@ -62,7 +62,7 @@ type LevelAlert = {
   Price: number
 }
 type Inbox = { Following: string[]; Alerts: LevelAlert[] }
-const props = defineProps<{ review: boolean }>()
+const props = defineProps<{ review: boolean; publicAccess: boolean }>()
 const vix = ref<VixReading | null>(null)
 const emit = defineEmits<{ expired: [] }>()
 const market = ref<Market>(),
@@ -511,6 +511,7 @@ onBeforeUnmount(() => {
             >。服务运行期间，关闭网页也会保存新提醒。</template
           >
         </p>
+        <p v-if="publicAccess" class="market-note">访客订阅自首次开启起保留 90 天，可在同一浏览器查看。</p>
         <ol v-if="inbox.Alerts.length" class="alert-list">
           <li v-for="a in inbox.Alerts" :key="a.ID">
             <button class="ticker-link" @click="symbol = a.Symbol">

@@ -137,8 +137,15 @@ domain_http_ready() {
     [ "$(curl --noproxy '*' -fsS --max-time 3 -H 'Host: easytrade-check.invalid' "http://127.0.0.1$path" 2>/dev/null)" != "${probe##*/}" ]
 }
 
+production_config() {
+  case "$(curl --noproxy '*' -fsS "$@" 2>/dev/null)" in
+    '{"demo":false}'|'{"demo":false,"public":true}') return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 domain_https_ready() {
-  [ "$(curl --noproxy '*' -fsS --max-time 4 --resolve "$domain:443:127.0.0.1" "https://$domain/api/config" 2>/dev/null)" = '{"demo":false}' ] &&
+  production_config --max-time 4 --resolve "$domain:443:127.0.0.1" "https://$domain/api/config" &&
     [ "$(default_certificate)" = "$original_default" ]
 }
 
@@ -226,7 +233,7 @@ main() {
     echo '请在已安装 EasyTrade 的 Linux VPS 上用 root 或 sudo 运行。' >&2
     return 1
   fi
-  if [ "$(curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8787/api/config)" != '{"demo":false}' ]; then
+  if ! production_config --max-time 5 http://127.0.0.1:8787/api/config; then
     echo 'EasyTrade 正式服务尚未就绪，请先检查 systemctl status easytrade。' >&2
     return 1
   fi
@@ -318,7 +325,7 @@ EOF
   systemctl enable --now "$unit"
   printf '正在为 %s 申请或检查 HTTPS 证书…\n' "$ip"
   for attempt in $(seq 1 30); do
-    if [ "$(curl --noproxy '*' --connect-to "$ip:$port:127.0.0.1:$port" --max-time 3 -fsS "https://$authority/api/config" 2>/dev/null)" = '{"demo":false}' ]; then
+    if production_config --connect-to "$ip:$port:127.0.0.1:$port" --max-time 3 "https://$authority/api/config"; then
       printf 'HTTPS 已就绪。手机或电脑打开 https://%s/\n' "$authority"
       return
     fi

@@ -135,6 +135,9 @@ type levelInbox struct {
 
 func readLevelInbox(db *sql.DB, user int64) (levelInbox, error) {
 	inbox := levelInbox{Following: []string{}, Alerts: []levelAlert{}}
+	if user == 0 {
+		return inbox, nil
+	}
 	err := transaction(db, func(tx *sql.Tx) error {
 		rows, err := tx.Query("SELECT symbol FROM level_subs WHERE user_id=? ORDER BY symbol", user)
 		if err != nil {

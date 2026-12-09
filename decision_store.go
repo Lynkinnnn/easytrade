@@ -249,6 +249,9 @@ func (s *decisionService) cycle(now time.Time) (map[string]string, map[string]ca
 		}
 	}
 	cut := now.AddDate(0, 0, -90).Unix()
+	if err := pruneGuests(s.db, now); err != nil {
+		log.Printf("prune guest subscriptions: %v", err)
+	}
 	for _, q := range []string{"DELETE FROM decision_bars WHERE end<?", "DELETE FROM decision_days WHERE day<?", "DELETE FROM decision_signals WHERE day<?", "DELETE FROM decision_breadth WHERE asof<?", "DELETE FROM vix_spot WHERE asof<?", "DELETE FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND fetched<?"} {
 		if _, err := s.db.Exec(q, cut); err != nil {
 			log.Print(err)

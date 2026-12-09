@@ -24,7 +24,11 @@ version=${1:-本地版本}
 # Use the actual payload so the offline installer has the same update semantics.
 fingerprint=$( (sha256sum easytrade easytrade.service install.sh; find dist -type f -exec sha256sum {} + | LC_ALL=C sort) | sha256sum | cut -d ' ' -f 1 )
 healthy() {
-  systemctl is-active --quiet easytrade && [ "$(curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8787/api/config 2>/dev/null)" = '{"demo":false}' ]
+  systemctl is-active --quiet easytrade || return 1
+  case "$(curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8787/api/config 2>/dev/null)" in
+    '{"demo":false}'|'{"demo":false,"public":true}') return 0 ;;
+    *) return 1 ;;
+  esac
 }
 wait_ready() {
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -74,4 +78,3 @@ else
     exit 1
   fi
 fi
-runuser -u easytrade -- "$current/easytrade" -db /var/lib/easytrade/easytrade.db -init-admin
