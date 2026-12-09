@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import {
   sessionDate,
+  zoneGap,
   zonePosition,
   zoneRange,
   type Bar,
@@ -10,7 +11,7 @@ import {
 const props = defineProps<{ zones: PriceZone[]; quote: number; day?: Bar }>()
 const source = computed(() => props.zones[0])
 function distance(z: PriceZone) {
-  const gap = Math.max(z.Low - props.quote, props.quote - z.High, 0)
+  const gap = zoneGap(z, props.quote)
   return gap && props.quote > 0
     ? '，距区间 ' + ((gap / props.quote) * 100).toFixed(2) + '%'
     : ''

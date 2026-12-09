@@ -53,6 +53,8 @@ export const zoneEventLabel: Record<ZoneEvent, string> = {
 }
 export const zonePosition = (z: PriceZone, p: number) =>
   p < z.Low ? '在区间下方' : p > z.High ? '在区间上方' : '在区间内'
+export const zoneGap = (z: PriceZone, p: number) =>
+  Math.max(z.Low - p, p - z.High, 0)
 export function zoneRange(z: PriceZone) {
   const fmt = (p: number) =>
     p.toLocaleString('zh-CN', { useGrouping: false, maximumFractionDigits: 2 })

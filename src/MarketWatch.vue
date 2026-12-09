@@ -13,6 +13,7 @@ import {
   sessionDate,
   type IndicatorPoint,
   zoneEventLabel,
+  zoneGap,
   zoneRange,
   price,
   request,
@@ -65,11 +66,40 @@ type Inbox = { Following: string[]; Alerts: LevelAlert[] }
 const props = defineProps<{ review: boolean; publicAccess: boolean }>()
 const vix = ref<VixReading | null>(null)
 const emit = defineEmits<{ expired: [] }>()
+const chartPanel = ref<HTMLElement>()
+const sortByZone = ref(false)
+const defaultSymbol = 'QQQ'
+const symbolFromURL = () =>
+  new URL(location.href).searchParams.get('symbol')?.trim().toUpperCase() || defaultSymbol
 const market = ref<Market>(),
   latest = ref<References>(),
-  symbol = ref(new URL(location.href).searchParams.get('symbol') || 'QQQ'),
+  symbol = ref(symbolFromURL()),
   referenceError = ref(''),
   marketError = ref('')
+function syncSymbol() {
+  const url = new URL(location.href)
+  const fromURL = symbolFromURL()
+  const known = market.value?.Quotes
+  symbol.value = known?.length && !known.some((q) => q.Symbol === fromURL)
+    ? defaultSymbol
+    : fromURL
+  if (url.searchParams.has('symbol') && url.searchParams.get('symbol') !== symbol.value) {
+    url.searchParams.set('symbol', symbol.value)
+    history.replaceState(history.state, '', url)
+  }
+}
+function selectSymbol(next: string) {
+  if (next === symbol.value) return
+  const url = new URL(location.href)
+  url.searchParams.set('symbol', next)
+  history.pushState(history.state, '', url)
+  symbol.value = next
+}
+const symbolPicker = computed({ get: () => symbol.value, set: selectSymbol })
+function openChart(next: string) {
+  selectSymbol(next)
+  chartPanel.value?.scrollIntoView({ block: 'start' })
+}
 const selected = computed(() => latest.value?.Rows[symbol.value])
 const levels = computed(() => selected.value?.Levels)
 const pausedLevels = computed(() => {
@@ -93,9 +123,8 @@ const inbox = ref<Inbox>(),
   inboxError = ref(''),
   saving = ref(false),
   notice = ref('')
-const following = computed(
-  () => inbox.value?.Following.includes(symbol.value) ?? false,
-)
+const followingSymbols = computed(() => new Set(inbox.value?.Following))
+const following = computed(() => followingSymbols.value.has(symbol.value))
 let subscriptionRevision = 0
 async function toggleSubscription() {
   if (saving.value || !inbox.value) return
@@ -125,47 +154,85 @@ const updating = computed(
 const feedName = computed(() =>
   market.value?.Feed === 'sip' ? 'Alpaca SIP' : 'Alpaca IEX',
 )
+type ZoneStatus = {
+  label: string
+  tone: 'inside' | 'support' | 'pressure' | 'unavailable'
+  distance?: number
+  zone?: PriceZone
+}
+function zoneStatus(quote: number | undefined, plan: ReferenceLevels | undefined): ZoneStatus {
+  if (!quote) return { label: '暂无报价', tone: 'unavailable' }
+  if (referenceError.value || plan?.Stale)
+    return { label: '区间暂不可用', tone: 'unavailable' }
+  if (!plan?.Zones.length) return { label: '暂无区间', tone: 'unavailable' }
+  let zone = plan.Zones[0]
+  let gap = zoneGap(zone, quote)
+  for (const candidate of plan.Zones.slice(1)) {
+    const candidateGap = zoneGap(candidate, quote)
+    if (candidateGap < gap) {
+      zone = candidate
+      gap = candidateGap
+    }
+  }
+  if (gap === 0) return { label: '区间内', tone: 'inside', distance: 0, zone }
+  const distance = 100 * gap / quote
+  const percent = distance < 0.1 ? '<0.1%' : distance.toFixed(1) + '%'
+  const zoneBelowQuote = quote > zone.High
+  return {
+    label: (zoneBelowQuote ? '距支撑 ' : '距压力 ') + percent,
+    tone: zoneBelowQuote ? 'support' : 'pressure',
+    distance,
+    zone,
+  }
+}
+const changeFormat = new Intl.NumberFormat('zh-CN', {
+  style: 'percent',
+  signDisplay: 'exceptZero',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
 const rows = computed(() =>
   instruments.value.map((q) => {
     const history = latest.value?.Rows[q.Symbol]
-    if (
-      q.Price &&
-      q.TradeTime &&
+    const isTrade = !!(
+      q.Price && q.TradeTime &&
       (!history || Date.parse(q.TradeTime) > Date.parse(history.AsOf))
-    ) {
-      return {
-        ...q,
-        source: feedName.value + (marketError.value ? ' · 缓存' : ''),
-        isTrade: true,
-        asOf: q.TradeTime,
-        shownPrice: q.Price,
-      }
-    }
+    )
+    const shownPrice = isTrade ? q.Price : history?.Price
+    const asOf = isTrade ? q.TradeTime : history?.AsOf
+    const source = isTrade
+      ? feedName.value + (marketError.value ? ' · 缓存' : '')
+      : history
+        ? history.Cached || referenceError.value ? '腾讯 · 缓存' : '腾讯 · 延时'
+        : '等待数据'
+    // PreviousClose belongs to the session of the reference quote.
+    const change = shownPrice && asOf && history?.PreviousClose &&
+      timeET(asOf).slice(0, 10) === timeET(history.AsOf).slice(0, 10)
+        ? shownPrice / history.PreviousClose - 1 : null
     return {
       ...q,
-      isTrade: false,
-      source: history
-        ? history.Cached || referenceError.value
-          ? '腾讯 · 缓存'
-          : '腾讯 · 延时'
-        : '等待数据',
-      asOf: history?.AsOf,
-      shownPrice: history?.Price,
+      isTrade, source, asOf, shownPrice, change,
+      zone: zoneStatus(shownPrice, history?.Levels),
     }
   }),
 )
 const selectedQuote = computed(() =>
   rows.value.find((row) => row.Symbol === symbol.value),
 )
-const change = computed(() => {
-  const previous = selected.value?.PreviousClose
-  const current = selectedQuote.value?.shownPrice ?? selected.value?.Price
-  return previous && current != null ? (current / previous - 1) * 100 : null
-})
 const watchGroups = computed(() => [
   { label: '指数、ETF 与个股', speculative: false, items: rows.value.filter(q => !q.Theme) },
   { label: '投机观察', speculative: true, items: rows.value.filter(q => q.Theme) },
 ].filter(group => group.items.length))
+const overviewGroups = computed(() => {
+  if (!sortByZone.value) return watchGroups.value
+  return [{
+    label: '按区间接近度',
+    speculative: false,
+    items: [...rows.value].sort((a, b) =>
+      (a.zone.distance ?? Infinity) - (b.zone.distance ?? Infinity) || 0,
+    ),
+  }]
+})
 const official = computed(() => {
   const venue = selectedQuote.value?.Exchange
   return venue ? 'https://www.tradingview.com/symbols/' + venue + '-' + symbol.value + '/' : undefined
@@ -247,11 +314,7 @@ async function load(manual: boolean) {
       .then((v) => {
         if (!disposed) {
           market.value = v
-          if (
-            v.Quotes.length &&
-            !v.Quotes.some((q) => q.Symbol === symbol.value)
-          )
-            symbol.value = 'QQQ'
+          syncSymbol()
           marketError.value = ''
         }
       })
@@ -308,8 +371,12 @@ async function refresh(manual = false) {
   if (!refreshing.value)
     timer = setTimeout(() => refresh(), latest.value?.Updating ? 1800 : 15000)
 }
-onMounted(() => refresh())
+onMounted(() => {
+  window.addEventListener('popstate', syncSymbol)
+  refresh()
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('popstate', syncSymbol)
   disposed = true
   clearTimeout(timer)
 })
@@ -321,6 +388,7 @@ onBeforeUnmount(() => {
         <div class="eyeline">美股 · 美东时间</div>
         <h1>{{ review ? '历史复盘' : '市场行情' }}</h1>
         <div v-if="!review" class="section-links">
+          <a href="#watch-overview">盯盘总览</a>
           <a v-if="selected && !pausedLevels" href="#momentum"
             >看 {{ symbol }} 区间与动量</a
           >
@@ -337,12 +405,12 @@ onBeforeUnmount(() => {
       >
     </div>
     <div :class="{ 'market-grid': !review }">
-      <section class="panel provider-chart">
+      <section ref="chartPanel" class="panel provider-chart">
         <div class="panelhead chart-tools">
           <h2>{{ review ? '日线复盘' : '行情图' }}</h2>
           <label class="pick">
-            <select v-model="symbol" aria-label="标的">
-              <option v-if="!instruments.length" :value="symbol">{{ symbol }}</option>
+            <select v-model="symbolPicker" aria-label="标的">
+              <option v-if="!instruments.some((q) => q.Symbol === symbol)" :value="symbol">{{ symbol }}</option>
               <optgroup v-for="group in watchGroups" :key="group.label" :label="group.label">
                 <option v-for="q in group.items" :key="q.Symbol" :value="q.Symbol">
                   {{ q.Symbol }} · {{ q.Name }}{{ q.Theme ? ' · ' + q.Theme : '' }}
@@ -377,8 +445,8 @@ onBeforeUnmount(() => {
                 price(selectedQuote?.shownPrice ?? selected.Price)
               }}</strong>
               <small>{{ selected.Group === '指数' ? '点' : 'USD' }}</small>
-              <b v-if="change !== null" :class="change >= 0 ? 'up' : 'down'"
-                >{{ change >= 0 ? '+' : '' }}{{ change.toFixed(2) }}%</b
+              <b v-if="selectedQuote?.change != null" :class="selectedQuote.change > 0 ? 'up' : selectedQuote.change < 0 ? 'down' : ''"
+                >{{ changeFormat.format(selectedQuote.change) }}</b
               >
             </div>
             <p>
@@ -416,7 +484,7 @@ onBeforeUnmount(() => {
                 最近收盘日 {{ sessionDate(levels.BaseDay) }}。</span
               >
             </p>
-            <ZoneList v-else :zones="activeZones" :quote="selected.Price" />
+            <ZoneList v-else :zones="activeZones" :quote="selectedQuote?.shownPrice ?? selected.Price" />
             <p class="basis">
               约每 5
               分钟比较一次延时报价，记录进入或越过区间的提醒。支撑收复、突破回踩等确认提醒使用已收盘的 15 分钟线。
@@ -428,7 +496,7 @@ onBeforeUnmount(() => {
             :points="points"
             :error="indicatorError"
             :through="indicatorDay"
-            :quote="selected.Price"
+            :quote="selectedQuote?.shownPrice ?? selected.Price"
             :zones="activeZones"
             @retry="retryIndicators"
           />
@@ -451,12 +519,16 @@ onBeforeUnmount(() => {
         </div>
       </section>
       <div v-if="!review" class="sidebar">
-        <section class="panel quote-feed">
-          <div class="panelhead"><h2>自选行情</h2></div>
-          <p class="market-note">
-            每条价格标注来源和行情时间。{{
-              marketError || (market ? alpacaStatuses[market.Status] : '')
-            }}。
+        <section id="watch-overview" class="panel quote-feed" aria-labelledby="watch-overview-title">
+          <div class="panelhead overview-head">
+            <h2 id="watch-overview-title">盯盘总览</h2>
+            <button type="button" class="zone-sort" :aria-pressed="sortByZone" @click="sortByZone = !sortByZone">
+              按区间接近度排序
+            </button>
+          </div>
+          <p v-if="marketError || market" class="market-note overview-note">
+            {{ marketError || (market ? alpacaStatuses[market.Status] : '') }}
+            <template v-if="sortByZone"> · 区间内优先</template>
           </p>
           <p v-if="referenceError" class="market-note" role="status">
             {{ referenceError }}。保留带原始时间的已有记录。
@@ -464,12 +536,12 @@ onBeforeUnmount(() => {
           <table class="quotes-table">
             <thead>
               <tr>
-                <th>标的</th>
-                <th>报价</th>
-                <th>来源 / 时间 ET</th>
+                <th scope="col">标的</th>
+                <th scope="col">报价 / 涨跌</th>
+                <th scope="col">区间状态</th>
               </tr>
             </thead>
-            <tbody v-for="group in watchGroups" :key="group.label" :aria-label="group.label">
+            <tbody v-for="group in overviewGroups" :key="group.label" :aria-label="group.label">
               <tr v-if="group.speculative">
                 <th colspan="3" scope="rowgroup">{{ group.label }}</th>
               </tr>
@@ -479,15 +551,29 @@ onBeforeUnmount(() => {
                 :class="{ picked: q.Symbol === symbol }"
               >
                 <td>
-                  <button class="ticker-link" @click="symbol = q.Symbol">
-                    {{ q.Symbol }}
-                  </button>
-                  <small v-if="q.Theme">{{ q.Theme }}</small>
+                  <div class="overview-symbol">
+                    <button type="button" class="ticker-link" :aria-current="q.Symbol === symbol ? 'true' : undefined" @click="openChart(q.Symbol)">
+                      {{ q.Symbol }}
+                    </button>
+                    <span v-if="followingSymbols.has(q.Symbol)" class="watch-bell" role="img" aria-label="已订阅提醒" title="已订阅提醒">🔔</span>
+                  </div>
+                  <small v-if="q.Theme" class="watch-theme">{{ q.Theme }}</small>
                 </td>
-                <td>{{ q.shownPrice ? price(q.shownPrice) : '—' }}</td>
+                <td class="overview-quote">
+                  <b>{{ q.shownPrice ? price(q.shownPrice) : '—' }}</b>
+                  <small class="watch-change" :class="q.change == null ? 'quote-muted' : q.change > 0 ? 'up' : q.change < 0 ? 'down' : ''">
+                    {{ q.change == null ? '—' : changeFormat.format(q.change) }}
+                  </small>
+                  <small class="quote-muted">
+                    {{ q.source }}
+                    <time v-if="q.asOf" :datetime="q.asOf" :title="timeET(q.asOf) + ' ET'">{{ timeET(q.asOf).slice(5) }} ET</time>
+                  </small>
+                </td>
                 <td>
-                  {{ q.source
-                  }}<small v-if="q.asOf">{{ timeET(q.asOf) }}</small>
+                  <span class="zone-badge" :class="q.zone.tone">{{ q.zone.label }}</span>
+                  <small v-if="q.zone.zone" class="quote-muted watch-range" :title="q.zone.zone.Role">
+                    {{ zoneRange(q.zone.zone) }}
+                  </small>
                 </td>
               </tr>
             </tbody>
@@ -514,7 +600,7 @@ onBeforeUnmount(() => {
         <p v-if="publicAccess" class="market-note">访客订阅自首次开启起保留 90 天，可在同一浏览器查看。</p>
         <ol v-if="inbox.Alerts.length" class="alert-list">
           <li v-for="a in inbox.Alerts" :key="a.ID">
-            <button class="ticker-link" @click="symbol = a.Symbol">
+            <button class="ticker-link" @click="openChart(a.Symbol)">
               {{ a.Symbol }}
             </button>
             <b>{{ zoneEventLabel[a.Kind] }}</b>
@@ -612,6 +698,10 @@ onBeforeUnmount(() => {
 }
 .sidebar {
   min-width: 0;
+}
+.provider-chart,
+.quote-feed {
+  scroll-margin-top: 12px;
 }
 .section-links {
   display: flex;
@@ -716,7 +806,7 @@ onBeforeUnmount(() => {
 }
 .quotes-table :is(td, th) {
   text-align: left;
-  padding: 6px 12px;
+  padding: 7px 9px;
   border-top: 1px solid #e2e9e3;
 }
 .quotes-table th {
@@ -725,10 +815,85 @@ onBeforeUnmount(() => {
 .quotes-table .picked {
   background: #eef6ee;
 }
-.quotes-table small {
-  display: block;
-  font-size: 0.72rem;
+.overview-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.zone-sort {
+  padding: 5px 9px;
+  min-height: 34px;
+  font-size: 0.78rem;
   white-space: nowrap;
+}
+.zone-sort[aria-pressed='true'] {
+  background: #e9f4ed;
+  border-color: #9fc7b1;
+  color: #15583f;
+  font-weight: 650;
+}
+.overview-note {
+  padding-block: 6px;
+}
+.overview-symbol {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 4px;
+}
+.watch-bell {
+  font-size: 0.72rem;
+}
+.overview-quote {
+  font-variant-numeric: tabular-nums;
+}
+.quotes-table :is(small, time) {
+  display: block;
+  font-size: 0.68rem;
+}
+.quotes-table time,
+.watch-range,
+.zone-badge {
+  white-space: nowrap;
+}
+.watch-theme,
+.quote-muted {
+  color: var(--muted);
+}
+.quotes-table .watch-change {
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+@media (min-width: 1080px) {
+  .quotes-table .watch-change {
+    display: inline-block;
+    margin-left: 5px;
+  }
+}
+.zone-badge {
+  display: inline-block;
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: #53665c;
+  background: #eef1ed;
+  font-size: 0.74rem;
+  font-weight: 620;
+}
+.zone-badge.inside {
+  color: #15583f;
+  background: #d9eee0;
+}
+.zone-badge.support {
+  color: #176361;
+  background: #e2f0ee;
+}
+.zone-badge.pressure {
+  color: #78521b;
+  background: #f7ecd9;
+}
+.watch-range {
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
 }
 .ticker-link {
   padding: 0;
@@ -749,5 +914,6 @@ onBeforeUnmount(() => {
   .chart-tools { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 8px; }
   .chart-tools h2 { grid-column: 1 / -1; }
   .pick { width: 100%; }
+  .quotes-table :is(td, th) { padding-inline: 7px; }
 }
 </style>
