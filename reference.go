@@ -18,6 +18,8 @@ import (
 const referenceEndpoint = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
 const referenceRefresh = 5 * time.Minute
 const manualReferenceRefresh = 15 * time.Second
+const referenceChartBars = 120
+const referenceHistoryBars = referenceChartBars + 120
 
 type referenceRow struct {
 	Symbol, Name, Group  string
@@ -84,6 +86,9 @@ func (s *referenceSource) view() (referenceView, error) {
 		}
 		row.Cached = failed[row.Symbol] || time.Since(row.FetchedAt) > 2*referenceRefresh
 		row.Levels = chartLevels(row, now)
+		// Keep the earlier bars in SQLite to seed daily indicators, while
+		// sending the existing chart window to the browser.
+		row.Bars = row.Bars[max(0, len(row.Bars)-referenceChartBars):]
 		result.Rows[row.Symbol] = row
 	}
 	return result, rows.Err()
@@ -122,7 +127,7 @@ func (s *referenceSource) refresh() {
 }
 func (s *referenceSource) fetch(inst Instrument) (referenceRow, error) {
 	code := inst.quoteCode
-	addr := referenceEndpoint + "?" + url.Values{"param": {code + ",day,,,120,"}}.Encode()
+	addr := referenceEndpoint + "?" + url.Values{"param": {code + ",day,,," + strconv.Itoa(referenceHistoryBars) + ","}}.Encode()
 	resp, err := s.client.Get(addr)
 	if err != nil {
 		return referenceRow{}, err

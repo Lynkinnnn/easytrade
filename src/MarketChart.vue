@@ -192,6 +192,15 @@ const formatVolume = new Intl.NumberFormat('zh-CN', {
 const hasEMA = computed(() =>
   candles.value.some((b) => byTime.value.get(b.Time)?.EMA20 != null),
 )
+const dailyWarmupVisible = computed(() => {
+  if (intraday.value) return false
+  const firstCandle = candles.value[0]
+  const first = firstCandle && byTime.value.get(firstCandle.Time)
+  return !!first && (
+    (showEMA.value && first.EMA20 == null) ||
+    (showMACD.value && first.Histogram == null)
+  )
+})
 const showMACDPane = computed(
   () => showMACD.value && indicators.value.length > 0,
 )
@@ -532,6 +541,7 @@ onBeforeUnmount(() => {
       <template v-if="day"> · 截至 {{ sessionDate(day) }}</template>
       <template v-if="cached"> · 本地缓存</template>
       <template v-if="zones.length"> · 观察区间</template>
+      <template v-if="dailyWarmupVisible"> · 指标从历史样本足够的日期开始</template>
     </p>
     <p v-if="intraday && issue" class="chart-note" role="status">
       {{ issue }} <button type="button" @click="retry++">重试</button>

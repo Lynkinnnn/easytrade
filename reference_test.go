@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,5 +97,64 @@ func TestManualRefreshSharesWorkAndHonorsCooldown(t *testing.T) {
 	if done := s.startIfDue(manualReferenceRefresh); done != nil {
 		<-done
 		t.Fatal("immediate retry started another batch")
+	}
+}
+
+func TestDailyIndicatorsUseBarsBeforeChartWindow(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "warmup.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const code = "usQQQ.OQ"
+	const stamp = "2026-12-08 16:00:01"
+	last := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	daily := make([][]string, referenceHistoryBars)
+	for i := range daily {
+		day := last.AddDate(0, 0, i-len(daily)+1).Format(time.DateOnly)
+		daily[i] = []string{day, "104", "105", "108", "100"}
+	}
+	quote := make([]string, 36)
+	quote[2], quote[3], quote[4], quote[30], quote[35] = "QQQ.OQ", "105", "104", stamp, "USD"
+	raw, err := json.Marshal(map[string]any{
+		"code": 0,
+		"data": map[string]any{code: map[string]any{"day": daily, "qt": map[string]any{code: quote}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newReferenceSource(db)
+	s.finished = time.Now()
+	s.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if got := r.URL.Query().Get("param"); got != code+",day,,,240," {
+			t.Fatalf("reference query = %q, want the full warm-up history", got)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	})
+	row, err := s.fetch(universe[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.save(row); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.view()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bars := view.Rows["QQQ"].Bars
+	if len(bars) != referenceChartBars {
+		t.Fatalf("chart has %d bars", len(bars))
+	}
+	for _, end := range []int64{bars[0].Time, bars[len(bars)-1].Time} {
+		w := authRequest(&server{db: db, public: true}, "GET", "indicators?symbol=QQQ&day="+strconv.FormatInt(end, 10), nil, nil)
+		var points []indicatorPoint
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &points) != nil || len(points) == 0 {
+			t.Fatalf("indicators unavailable for %d: %d", end, w.Code)
+		}
+		i := slices.IndexFunc(points, func(p indicatorPoint) bool { return p.Day == bars[0].Time })
+		if i < 0 || points[i].EMA20 == nil || points[i].Histogram == nil || points[len(points)-1].Day != end {
+			t.Fatal("indicator history must warm up before the first candle and stop at the selected close")
+		}
 	}
 }
