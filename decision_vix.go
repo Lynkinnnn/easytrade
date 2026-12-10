@@ -98,8 +98,11 @@ func parseYahooSpot(raw []byte, symbol, kind string, now int64) ([]vixPoint, flo
 	}
 	r := data.Chart.Result[0]
 	m := r.Meta
-	if m.Symbol != symbol || m.InstrumentType != kind || m.DataGranularity != "5m" || m.RegularMarketTime <= 0 || m.RegularMarketTime > now || !validVIX(m.RegularMarketPrice) {
+	if m.Symbol != symbol || m.InstrumentType != kind || m.DataGranularity != "5m" || m.RegularMarketTime <= 0 || !validVIX(m.RegularMarketPrice) {
 		return nil, 0, errors.New("invalid Yahoo spot identity or time")
+	}
+	if m.RegularMarketTime > now && kind != "CRYPTOCURRENCY" {
+		return nil, 0, errors.New("future Yahoo spot time")
 	}
 	if len(r.Indicators.Quote) != 1 || len(r.Timestamp) != len(r.Indicators.Quote[0].Close) {
 		return nil, 0, errors.New("unaligned Yahoo spot bars")
@@ -113,11 +116,17 @@ func parseYahooSpot(raw []byte, symbol, kind string, now int64) ([]vixPoint, flo
 		// The vendor labels each bar by its start. A partial bar cannot be
 		// assigned to that earlier time or to its as-yet unknown closing time.
 		end := start + 300
-		if v != nil && validVIX(*v) && end < m.RegularMarketTime {
+		if v != nil && validVIX(*v) && end <= now && end < m.RegularMarketTime {
 			out = append(out, vixPoint{end, *v})
 		}
 	}
-	return append(out, vixPoint{m.RegularMarketTime, m.RegularMarketPrice}), m.PreviousClose, nil
+	if m.RegularMarketTime <= now {
+		out = append(out, vixPoint{m.RegularMarketTime, m.RegularMarketPrice})
+	}
+	if len(out) == 0 {
+		return nil, 0, errors.New("no Yahoo observations at or before cutoff")
+	}
+	return out, m.PreviousClose, nil
 }
 
 func (s *decisionService) refreshVIX(now time.Time) {

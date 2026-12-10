@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -136,6 +137,16 @@ func TestMacroQuotesUseKnownTimesAndCorrectUnits(t *testing.T) {
 	}
 	if ratio, _ := s.termRatioAt(cut+3600, 45*60); ratio != nil {
 		t.Fatal("stale ratio entered a signal")
+	}
+}
+
+func TestCryptoHistorySurvivesFutureSpotTimestamp(t *testing.T) {
+	cut := testQuarter(11, 0) + 45
+	start := cut - 45
+	raw := fmt.Sprintf(`{"chart":{"result":[{"meta":{"symbol":"BTC-USD","instrumentType":"CRYPTOCURRENCY","dataGranularity":"5m","regularMarketTime":%d,"regularMarketPrice":50000},"timestamp":[%d,%d],"indicators":{"quote":[{"close":[49000,50000]}]}}]}}`, cut+8, start-300, start)
+	got, _, err := parseYahooSpot([]byte(raw), "BTC-USD", "CRYPTOCURRENCY", cut)
+	if err != nil || len(got) != 1 || got[0].Time != start || got[0].Value != 49000 {
+		t.Fatal(got, err)
 	}
 }
 
