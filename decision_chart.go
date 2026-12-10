@@ -9,7 +9,7 @@ import (
 
 type chartBar struct {
 	Bar
-	Volume, VWAP *float64
+	VWAP *float64
 }
 
 type chartSignal struct {

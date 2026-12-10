@@ -19,6 +19,8 @@ const earningsURL = "https://api.nasdaq.com/api/calendar/earnings?date="
 var legacyEarningsStocks = []string{"AAPL", "NVDA", "TSLA", "ANT", "SPCX", "AMD", "META", "GOOGL"}
 
 const allEarningsPrefix = "earn:all:"
+const blsCacheKey = "bls-ppi"
+const earningsWindow = "name LIKE 'calendar:earn:%' AND substr(name,-10) BETWEEN ? AND ?"
 
 type marketEvent struct{ Date, TimeET, Name, Symbol, Source, URL string }
 type calendarPage struct {
@@ -38,11 +40,16 @@ func advanceDate(s string, days int) string {
 
 // Dated fallback from the published BLS release schedule. Keep the coverage
 // interval explicit when access to the live calendar is unavailable.
-func blsAutumn() calendarPage {
-	p := calendarPage{From: "2026-10-01", Through: "2026-12-31"}
-	for _, s := range []string{"2026-10-02 非农就业", "2026-10-14 CPI", "2026-11-06 非农就业", "2026-11-10 CPI", "2026-12-04 非农就业", "2026-12-10 CPI"} {
+func blsPublishedDates() calendarPage {
+	p := calendarPage{From: "2026-10-01", Through: "2027-01-31"}
+	for _, s := range []string{
+		"2026-10-02 非农就业", "2026-10-14 CPI", "2026-10-15 PPI",
+		"2026-11-06 非农就业", "2026-11-10 CPI", "2026-11-13 PPI",
+		"2026-12-04 非农就业", "2026-12-10 CPI", "2026-12-15 PPI",
+		"2027-01-08 非农就业", "2027-01-13 CPI", "2027-01-14 PPI",
+	} {
 		d, n, _ := strings.Cut(s, " ")
-		p.Events = append(p.Events, marketEvent{d, "08:30", n, "", "BLS 排期", "https://www.bls.gov/schedule/2026/" + d[5:7] + "_sched.htm"})
+		p.Events = append(p.Events, marketEvent{d, "08:30", n, "", "BLS 月度排期", "https://www.bls.gov/schedule/" + d[:4] + "/" + d[5:7] + "_sched_list.htm"})
 	}
 	return p
 }
@@ -87,6 +94,9 @@ func parseBLS(raw []byte) (calendarPage, error) {
 		}
 		if name == "Employment Situation" || strings.HasPrefix(name, "Employment Situation for ") {
 			title = "非农就业"
+		}
+		if name == "Producer Price Index" || strings.HasPrefix(name, "Producer Price Index for ") {
+			title = "PPI"
 		}
 		if title != "" {
 			p.Events = append(p.Events, marketEvent{d, t.Format("15:04"), title, "", "BLS", blsURL})
@@ -180,13 +190,14 @@ func fetchEarnings(client *http.Client, date string) (calendarPage, error) {
 func calendarFor(pages map[string]calendarPage, symbol, date string, days int) calendarInfo {
 	res := calendarInfo{Events: []marketEvent{}, Missing: []string{}}
 	stock, _, _ := instrument(symbol)
+	linkedNVDA := slices.Contains([]string{"QQQ", "NDX", "AMD", "SMH"}, symbol)
 	for i := 0; i <= days; i++ {
 		d := advanceDate(date, i)
 		keys := []string{"bls", "fed"}
 		t, _ := time.Parse(time.DateOnly, d)
-		if stock.Group == "个股" && t.Weekday() != time.Saturday && t.Weekday() != time.Sunday {
+		if (linkedNVDA || stock.Group == "个股") && t.Weekday() != time.Saturday && t.Weekday() != time.Sunday {
 			key := allEarningsPrefix + d
-			if pages[key].From == "" && slices.Contains(legacyEarningsStocks, symbol) {
+			if pages[key].From == "" && (slices.Contains(legacyEarningsStocks, symbol) || linkedNVDA) {
 				key = "earn:" + d
 			}
 			keys = append(keys, key)
@@ -194,10 +205,10 @@ func calendarFor(pages map[string]calendarPage, symbol, date string, days int) c
 		for _, k := range keys {
 			p := pages[k]
 			if k == "bls" && (d < p.From || d > p.Through) {
-				p = blsAutumn()
+				p = blsPublishedDates()
 			}
 			if d < p.From || d > p.Through {
-				n := map[string]string{"bls": "CPI / 非农", "fed": "FOMC"}[k]
+				n := map[string]string{"bls": "CPI / PPI / 非农", "fed": "FOMC"}[k]
 				if n == "" {
 					n = "财报"
 				}
@@ -209,11 +220,43 @@ func calendarFor(pages map[string]calendarPage, symbol, date string, days int) c
 			for _, e := range p.Events {
 				if e.Date == d && (e.Symbol == "" || e.Symbol == symbol) {
 					res.Events = append(res.Events, e)
+				} else if e.Date == d && e.Symbol == "NVDA" && linkedNVDA {
+					e.Name = "NVDA 预计财报 · 关联龙头"
+					res.Events = append(res.Events, e)
 				}
 			}
 		}
+		if onOptionsExpiry(t) {
+			title := "月度期权到期（OpEx）"
+			if t.Month()%3 == 0 {
+				title = "季度集中到期（四巫日）"
+			}
+			res.Events = append(res.Events, marketEvent{d, "常规交易日", title, "", "Cboe / CME 日历规则", "https://www.cboe.com/about/hours/us-options"})
+		}
 	}
 	return res
+}
+
+func onOptionsExpiry(t time.Time) bool {
+	year, month, _ := t.Date()
+	first := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+	friday := first.AddDate(0, 0, (7+int(time.Friday-first.Weekday()))%7+14)
+	// Friday closures that can fall on the third Friday.
+	if friday.Equal(goodFriday(year)) || (year >= 2022 && month == time.June && friday.Day() == 19) {
+		friday = friday.AddDate(0, 0, -1)
+	}
+	return t.Format(time.DateOnly) == friday.Format(time.DateOnly)
+}
+
+func goodFriday(year int) time.Time {
+	// Gregorian Easter using the Meeus/Jones/Butcher calculation.
+	a, b, c := year%19, year/100, year%100
+	d, e := b/4, b%4
+	h := (19*a + b - d - (b-(b+8)/25+1)/3 + 15) % 30
+	l := (32 + 2*e + 2*(c/4) - h - c%4) % 7
+	m := (a + 11*h + 22*l) / 451
+	day := h + l - 7*m + 114
+	return time.Date(year, time.Month(day/31), day%31+1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -2)
 }
 func eventClass(info calendarInfo) string {
 	if len(info.Events) > 0 {
@@ -233,13 +276,15 @@ func (s *decisionService) calendars(now time.Time) map[string]calendarPage {
 		s.cached("calendar:"+key, ttl, &p, func() (any, error) { return fetch() })
 		data[key] = p
 	}
-	load("bls", 12*time.Hour, func() (calendarPage, error) {
+	load(blsCacheKey, 12*time.Hour, func() (calendarPage, error) {
 		b, e := publicData(s.client, blsURL, 3<<20)
 		if e != nil {
 			return calendarPage{}, e
 		}
 		return parseBLS(b)
 	})
+	data["bls"] = data[blsCacheKey]
+	delete(data, blsCacheKey)
 	load("fed", 24*time.Hour, func() (calendarPage, error) {
 		b, e := publicData(s.client, fedURL, 1<<20)
 		if e != nil {
@@ -271,7 +316,7 @@ func (s *decisionService) calendars(now time.Time) map[string]calendarPage {
 		count++
 		load(allEarningsPrefix+date, 90*24*time.Hour, func() (calendarPage, error) { return fetchEarnings(s.client, date) })
 	}
-	rows, err := s.db.Query("SELECT name,body FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND name >= ?", "calendar:earn:"+advanceDate(d, -95))
+	rows, err := s.db.Query("SELECT name,body FROM decision_cache WHERE "+earningsWindow, advanceDate(d, -95), advanceDate(d, 6))
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {

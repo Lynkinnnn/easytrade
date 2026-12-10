@@ -31,6 +31,7 @@ var universe = []Instrument{
 type Bar struct {
 	Time                   int64
 	Open, High, Low, Close float64
+	Volume                 *float64 `json:",omitempty"`
 }
 
 func instrument(symbol string) (Instrument, int, bool) {

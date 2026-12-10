@@ -6,9 +6,11 @@ import {
   sessionDate,
   zonePosition,
   zoneRange,
+  trendLabel,
   type IndicatorPoint,
   type PriceZone,
 } from './model'
+import { diffPP } from './decision'
 
 const props = defineProps<{
   points?: IndicatorPoint[]
@@ -52,7 +54,14 @@ const reading = computed(() => {
     return '区内动量偏弱，关注收盘是否跌破 ' + price(z.Low) + '。'
   return '价格仍在区内，等待收盘穿越上沿或下沿。'
 })
-const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
+const number = (v: number | null | undefined) =>
+  v == null ? '—' : v.toFixed(2)
+const atrState = computed(() => {
+  const rank = last.value?.ATRPercentile
+  if (rank == null) return '样本不足'
+  const status = rank <= 25 ? '波动挤压' : rank >= 75 ? '波动偏高' : '波动居中'
+  return status + ' · 第 ' + rank.toFixed(0) + ' 分位'
+})
 </script>
 <template>
   <section class="momentum" aria-label="关键区间与日线动量" id="momentum">
@@ -80,6 +89,14 @@ const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
       </p>
       <dl>
         <div>
+          <dt>大趋势</dt>
+          <dd>{{ last.Trend ? trendLabel[last.Trend] : '样本不足' }}</dd>
+        </div>
+        <div>
+          <dt>波动率状态</dt>
+          <dd>{{ atrState }}</dd>
+        </div>
+        <div>
           <dt>MACD 柱</dt>
           <dd>{{ number(last.Histogram) }}</dd>
         </div>
@@ -97,7 +114,27 @@ const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
           <dt>EMA 20</dt>
           <dd>{{ number(last.EMA20) }}</dd>
         </div>
+        <div>
+          <dt>EMA50 / SMA50</dt>
+          <dd>{{ number(last.EMA50) }} / {{ number(last.SMA50) }}</dd>
+        </div>
+        <div>
+          <dt>SMA200</dt>
+          <dd>{{ number(last.SMA200) }}</dd>
+        </div>
+        <div>
+          <dt>20 日均量比</dt>
+          <dd>{{ last.RVOL20 == null ? '—' : number(last.RVOL20) + '×' }}</dd>
+        </div>
+        <div>
+          <dt>ATR14</dt>
+          <dd>{{ number(last.ATR14) }}</dd>
+        </div>
       </dl>
+      <p v-for="r in last.Relative" :key="r.Benchmark" class="reading">
+        相对 {{ r.Benchmark }} · 5 日 {{ diffPP(r.RS5) }} · 20 日
+        {{ diffPP(r.RS20) }}
+      </p>
       <p v-if="emaZone" class="reading">
         20 日指数均线落在 {{ zoneRange(emaZone) }} 区间内。
       </p>
@@ -108,6 +145,13 @@ const number = (v: number | null) => (v == null ? '样本不足' : v.toFixed(2))
           时标为偏强，柱值为负且 RSI 低于 50 时标为偏弱。RSI 按 Wilder 14
           日平滑计算。EMA 20
           用于比较均线与区间是否重合。各项使用腾讯未复权日线，历史窗口从首个完整周期均值起算。
+        </p>
+        <p>
+          收盘价、EMA20、SMA50、SMA200
+          依次由高到低为多头排列，依次由低到高为空头排列。均量比用本日成交量除以前
+          20 日均量。ATR14 按 Wilder 平滑，将 ATR 除以收盘价，再与前 60
+          个交易日比较。第 25
+          分位及以下标为波动挤压。相对强弱比较同起止日期的累计涨跌幅。
         </p>
       </details>
     </template>

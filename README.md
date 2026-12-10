@@ -14,6 +14,8 @@
 
 「区间与日线动量」将当前价格对照最近观察区间。MACD 快线为 EMA12 减 EMA26，信号线取快线的 9 期 EMA，柱值为两线之差。RSI14 采用 Wilder 平滑，EMA20 用于标记均线与观察区间的重叠。各 EMA 从窗口首个完整周期的算术平均值起算。柱值为正且 RSI 高于 50 标为偏强，柱值为负且 RSI 低于 50 标为偏弱。价格触发提醒时会保留指标方向分歧的情况。完整判断至少需要 34 根已收盘日线，历史复盘用复盘日前一次收盘的指标与所选日实际收盘作对照。
 
+腾讯日线采集窗口为 250 个交易日，首页保留最近 120 根 K 线。日图可显示 EMA50、SMA200 和原始日线成交量，SMA200 从第 200 根已收盘数据起算。日线判断同时提供 SMA50、前 20 日均量比、Wilder ATR14、与此前 60 日比较的 ATR/收盘价分位，以及对齐日期的 5 日 / 20 日 QQQ、SPY 涨跌幅差。分位不高于 25 为波动挤压，不低于 75 为波动偏高。
+
 「公开操作与持仓」按标的显示人工核实的本人原文、SEC Form 4 和 13F 记录。维护位置为 `src/publicRecords.ts`。每条保留披露日期、记录类型、来源链接和已知交易或持仓日期。复盘仅展示披露日在所选交易日之前的资料。期权持仓与自动披露采集尚未接入。
 
 可选 Alpaca 最新成交。将 `APCA_API_KEY_ID` 和 `APCA_API_SECRET_KEY` 设为服务端环境变量，按账户权限设置 `EASYTRADE_ALPACA_FEED=iex` 或 `sip`，重启生效。列表在 Alpaca 的成交时间较新时显示其来源和价格。现金指数使用腾讯指数报价。日线图及图头报价始终标明腾讯来源。[Alpaca 行情说明](https://docs.alpaca.markets/us/docs/market-data-faq)
@@ -30,6 +32,8 @@
 - **量价依据**。量比用当根成交量除以前 20 个已采集交易日同一时段的平均成交量，显示样本数。VWAP 用开盘以来的成交额除以成交量。SPX、NDX 的量价指标分别采用 SPY、QQQ，并标出代理 ETF 的名称和美元单位。
 - **相对强弱和上涨参与度**。用同一时刻的开盘至今涨幅比较个股、行业或主题参考 ETF 和大盘。QQQ / NDX 显示纳指 100 成分证券的涨跌平家数；SPY / SPX 使用 SPY 基金持仓与腾讯延时报价，显示覆盖数、名单日期及报价时间。历史只显示已留存的参与度快照。[Nasdaq 成分数据](https://api.nasdaq.com/api/quote/list-type/nasdaq100) · [State Street 每日持仓](https://www.ssga.com/library-content/products/fund-data/etfs/us/holdings-daily-us-en-spy.xlsx)
 - **VIX 市场环境**。首页和盘中判断显示 VIX 现货指数、行情时间、相对参考收盘的变化和此前 60 个交易日的分位。Yahoo Finance 的 `^VIX` 提供延时盘中行情，Cboe 提供官方日收盘。本站将 75 分位及以上、25 分位及以下分别标为波动预期偏高和偏低。VIX 用来解释大盘预期波幅，支撑和突破提醒沿用标的自身的确认条件。历史复盘截至股票常规时段收盘，新产生的 15 分钟区间信号留存其收盘时点对应的 VIX 背景。缺少盘中数据时显示有日期的参考值。[Cboe 指数说明](https://www.cboe.com/tradable-products/vix) · [官方日收盘](https://www.cboe.com/tradable-products/vix/vix-historical-data)
+- **日内结构与宏观**。前日和上周高低点、开盘 15/30 分钟区间、跳空回补和波幅消耗按信号时点计算，ATR 取前一交易日。VWAP 的标准差带用 15 分钟成交均价和成交量加权。宏观使用 Yahoo Finance 延时的 `^TNX`、`^VIX3M`、`^VXN`、`IWM`、`HYG`、`SPY` 和 `BTC-USD`。IWM 和 HYG 比较同时段较前收涨跌幅与 SPY 的差，BTC 比较滚动 24 小时；报价注明实际美东时间。
+- **因子成绩单**。可关联筛选均线方向、15 分钟量比、VIX 期限结构、波幅消耗及 OpEx。成绩按标的或分组汇总，区分支撑和压力及信号方向。触及压力、支撑失守及突破失败按向下评估。历史快照未存的因子显示缺样本。BLS 排期含 PPI，常规月度 OpEx 和季度集中到期单独标记，QQQ、NDX、AMD 可看到关联 NVDA 的预计财报。
 - **事件日历**。展示未来七天的 CPI、非农就业、FOMC 决议日及所选个股的预计财报。提醒保存当时收录的当天事件；排期不全单独标识。所有时刻均为美东时间。[美国劳工统计局日历](https://www.bls.gov/schedule/) · [美联储会议日历](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm) · [Nasdaq 财报日历](https://www.nasdaq.com/market-activity/earnings)
 
 ## 本地运行

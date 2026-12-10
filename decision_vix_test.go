@@ -80,7 +80,7 @@ func TestVIXReportAndFrozenSignal(t *testing.T) {
 	}
 	ref := referenceRow{Bars: []Bar{{Time: d - 86400, Close: 413.73}}}
 	bars := []decisionBar{intradayBar(cut, 412, 425, 421), intradayBar(cut+quarter, 420, 470, 466)}
-	if e = s.recordDay("TSLA", d, bars, ref, nil, nil, time.Unix(cut+quarter+20*60, 0)); e != nil {
+	if e = s.recordDay("TSLA", d, bars, ref, nil, nil, nil, time.Unix(cut+quarter+20*60, 0)); e != nil {
 		t.Fatal(e)
 	}
 	r, e := s.report("TSLA", d, "", "", time.Unix(cut+2*quarter, 0))

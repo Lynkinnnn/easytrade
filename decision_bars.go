@@ -128,8 +128,12 @@ func parseDecisionBars(raw []byte, now time.Time) ([]decisionBar, error) {
 
 type barFactors struct {
 	VWAP, RVOL, Return, Close *float64
+	VWAPPct                   *float64   `json:",omitempty"`
+	VWAPBands                 *vwapBands `json:",omitempty"`
 	Samples                   int
 }
+
+type vwapBands struct{ Lower2, Lower1, Upper1, Upper2 float64 }
 
 func ptr(v float64) *float64 { return &v }
 func barStudies(bars []decisionBar) map[int64]barFactors {
@@ -137,7 +141,7 @@ func barStudies(bars []decisionBar) map[int64]barFactors {
 	var prior []map[int]float64
 	var slots map[int]float64
 	var day, previous int64
-	var open, vol, amount float64
+	var open, vol, amount, mean, m2 float64
 	var complete, turnoverOK bool
 	for _, b := range bars {
 		d := dayOf(b.End)
@@ -154,6 +158,7 @@ func barStudies(bars []decisionBar) map[int64]barFactors {
 			open = b.Open
 			vol = 0
 			amount = 0
+			mean, m2 = 0, 0
 			complete = slot == 15
 			turnoverOK = true
 		} else if b.End-previous != quarter {
@@ -181,9 +186,16 @@ func barStudies(bars []decisionBar) map[int64]barFactors {
 		if b.Volume > 0 {
 			price := b.Amount / b.Volume
 			turnoverOK = turnoverOK && price >= b.Low*.995 && price <= b.High*1.005
+			delta := price - mean
+			mean += delta * b.Volume / vol
+			m2 += b.Volume * delta * (price - mean)
 		}
 		if complete && turnoverOK && vol > 0 {
-			v.VWAP = ptr(amount / vol)
+			vwap := amount / vol
+			v.VWAP = ptr(vwap)
+			v.VWAPPct = ptr(100 * (b.Close/vwap - 1))
+			sd := math.Sqrt(max(0, m2/vol))
+			v.VWAPBands = &vwapBands{vwap - 2*sd, vwap - sd, vwap + sd, vwap + 2*sd}
 		}
 		out[b.End] = v
 	}

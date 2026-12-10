@@ -68,13 +68,22 @@ func parseVIXDaily(raw []byte, today int64) ([]vixPoint, error) {
 }
 
 func parseVIXSpot(raw []byte, now int64) ([]vixPoint, error) {
+	points, _, err := parseYahooSpot(raw, "^VIX", "INDEX", now)
+	for i := range points {
+		// Preserve precision at the two decimal places used by Cboe VIX.
+		points[i].Value = math.Round(points[i].Value*100) / 100
+	}
+	return points, err
+}
+
+func parseYahooSpot(raw []byte, symbol, kind string, now int64) ([]vixPoint, float64, error) {
 	var data struct {
 		Chart struct {
 			Result []struct {
 				Meta struct {
 					Symbol, InstrumentType, DataGranularity string
 					RegularMarketTime                       int64
-					RegularMarketPrice                      float64
+					RegularMarketPrice, PreviousClose       float64
 				}
 				Timestamp  []int64
 				Indicators struct{ Quote []struct{ Close []*float64 } }
@@ -82,34 +91,33 @@ func parseVIXSpot(raw []byte, now int64) ([]vixPoint, error) {
 		}
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(data.Chart.Result) != 1 {
-		return nil, errors.New("missing VIX spot series")
+		return nil, 0, errors.New("missing Yahoo spot series")
 	}
 	r := data.Chart.Result[0]
 	m := r.Meta
-	if m.Symbol != "^VIX" || m.InstrumentType != "INDEX" || m.DataGranularity != "5m" || m.RegularMarketTime <= 0 || m.RegularMarketTime > now || !validVIX(m.RegularMarketPrice) {
-		return nil, errors.New("invalid VIX spot identity or time")
+	if m.Symbol != symbol || m.InstrumentType != kind || m.DataGranularity != "5m" || m.RegularMarketTime <= 0 || m.RegularMarketTime > now || !validVIX(m.RegularMarketPrice) {
+		return nil, 0, errors.New("invalid Yahoo spot identity or time")
 	}
 	if len(r.Indicators.Quote) != 1 || len(r.Timestamp) != len(r.Indicators.Quote[0].Close) {
-		return nil, errors.New("unaligned VIX bars")
+		return nil, 0, errors.New("unaligned Yahoo spot bars")
 	}
 	var out []vixPoint
 	for i, start := range r.Timestamp {
 		if start <= 0 || (i > 0 && start <= r.Timestamp[i-1]) {
-			return nil, errors.New("unordered VIX bars")
+			return nil, 0, errors.New("unordered Yahoo spot bars")
 		}
 		v := r.Indicators.Quote[0].Close[i]
 		// The vendor labels each bar by its start. A partial bar cannot be
 		// assigned to that earlier time or to its as-yet unknown closing time.
 		end := start + 300
 		if v != nil && validVIX(*v) && end < m.RegularMarketTime {
-			// Yahoo serializes the two-decimal index in binary floating point.
-			out = append(out, vixPoint{end, math.Round(*v*100) / 100})
+			out = append(out, vixPoint{end, *v})
 		}
 	}
-	return append(out, vixPoint{m.RegularMarketTime, math.Round(m.RegularMarketPrice*100) / 100}), nil
+	return append(out, vixPoint{m.RegularMarketTime, m.RegularMarketPrice}), m.PreviousClose, nil
 }
 
 func (s *decisionService) refreshVIX(now time.Time) {

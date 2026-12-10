@@ -4,6 +4,8 @@ export type Factors = {
   VWAP: number | null
   Close?: number | null
   RVOL: number | null
+  VWAPPct?: number
+  VWAPBands?: { Lower2: number; Lower1: number; Upper1: number; Upper2: number }
   Samples: number
   Relative: number | null
   SectorRelative: number | null
@@ -54,6 +56,32 @@ export type Signal = {
   Events: CalendarEvent[]
   Breadth?: Breadth
   VIX?: VixReading
+  Structure?: StructureReading
+  Quality?: { CLV: number; UpperWick: number; LowerWick: number }
+  TermRatio?: number
+  OpEx?: boolean
+}
+type StructureReading = {
+  PDH: number | null
+  PDL: number | null
+  WeekHigh: number | null
+  WeekLow: number | null
+  ORB15High: number | null
+  ORB15Low: number | null
+  ORB30High: number | null
+  ORB30Low: number | null
+  GapPct: number | null
+  GapATR: number | null
+  GapFilled: boolean | null
+  RangeATR: number | null
+  Trend: '' | 'bull' | 'bear' | 'mixed'
+}
+type MacroQuote = {
+  Symbol: string
+  AsOf: number
+  Value: number
+  Change: number | null
+  RelativeSPY: number | null
 }
 type Score = {
   Rule: string
@@ -82,12 +110,14 @@ export type DecisionReport = {
     PlanReady: boolean
     Gapped: boolean
     Factors: Factors
+    Structure?: StructureReading
   }
   Calendar: { Events: CalendarEvent[]; Missing: string[] }
   Signals: Signal[]
   Scores: Score[]
   Breadth: Breadth | null
   VIX: VixReading | null
+  Macro?: { Quotes: MacroQuote[]; TermRatio: number | null; TermAsOf: number }
 }
 const clock = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'America/New_York',
@@ -109,5 +139,11 @@ export function vixRegime(v: VixReading) {
   if (v.Percentile <= 25) return '波动预期偏低'
   return '波动预期居中'
 }
-export const diffPP = (v: number | null) =>
+export const diffPP = (v: number | null | undefined) =>
   v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + ' 个百分点'
+export const signedPct = (v: number | null | undefined) =>
+  v == null ? '—' : (v > 0 ? '+' : '') + v.toFixed(2) + '%'
+export const termLabel = (v: number) =>
+  v > 1 ? '倒挂' : v < 0.9 ? '正常升水' : '期限结构偏平'
+export const fractionPct = (v: number | null | undefined) =>
+  v == null ? '—' : (100 * v).toFixed(1) + '%'

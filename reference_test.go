@@ -112,7 +112,7 @@ func TestDailyIndicatorsUseBarsBeforeChartWindow(t *testing.T) {
 	daily := make([][]string, referenceHistoryBars)
 	for i := range daily {
 		day := last.AddDate(0, 0, i-len(daily)+1).Format(time.DateOnly)
-		daily[i] = []string{day, "104", "105", "108", "100"}
+		daily[i] = []string{day, "104", "105", "108", "100", "500"}
 	}
 	quote := make([]string, 36)
 	quote[2], quote[3], quote[4], quote[30], quote[35] = "QQQ.OQ", "105", "104", stamp, "USD"
@@ -126,7 +126,7 @@ func TestDailyIndicatorsUseBarsBeforeChartWindow(t *testing.T) {
 	s := newReferenceSource(db)
 	s.finished = time.Now()
 	s.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-		if got := r.URL.Query().Get("param"); got != code+",day,,,240," {
+		if got := r.URL.Query().Get("param"); got != code+",day,,,250," {
 			t.Fatalf("reference query = %q, want the full warm-up history", got)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(raw))}, nil
@@ -145,6 +145,9 @@ func TestDailyIndicatorsUseBarsBeforeChartWindow(t *testing.T) {
 	bars := view.Rows["QQQ"].Bars
 	if len(bars) != referenceChartBars {
 		t.Fatalf("chart has %d bars", len(bars))
+	}
+	if bars[0].Volume == nil || *bars[0].Volume != 500 {
+		t.Fatal("missing daily volume")
 	}
 	for _, end := range []int64{bars[0].Time, bars[len(bars)-1].Time} {
 		w := authRequest(&server{db: db, public: true}, "GET", "indicators?symbol=QQQ&day="+strconv.FormatInt(end, 10), nil, nil)

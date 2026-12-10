@@ -28,6 +28,7 @@ type dayDecision struct {
 	BarCount          int
 	Zones             []priceZone
 	Factors           evidence
+	Structure         *structureReading `json:",omitempty"`
 }
 type decisionReport struct {
 	Day      *dayDecision
@@ -35,6 +36,7 @@ type decisionReport struct {
 	Scores   []scoreRow
 	Breadth  *breadth
 	VIX      *vixReading
+	Macro    macroReading
 	Calendar calendarInfo
 	Updating bool
 	Issue    string
@@ -95,7 +97,8 @@ func newDecisionService(db *sql.DB, ref *referenceSource) *decisionService {
 	if db.QueryRow("SELECT body FROM decision_cache WHERE name='vix:closes'").Scan(&history) == nil {
 		_ = json.Unmarshal(history, &s.vixCloses)
 	}
-	rows, e := db.Query("SELECT substr(name,10),body FROM decision_cache WHERE name LIKE 'calendar:%'")
+	today := dayText(tradingDay(time.Now()))
+	rows, e := db.Query("SELECT substr(name,10),body FROM decision_cache WHERE name IN (?, 'calendar:fed') OR ("+earningsWindow+")", "calendar:"+blsCacheKey, advanceDate(today, -95), advanceDate(today, 6))
 	if e == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -103,6 +106,9 @@ func newDecisionService(db *sql.DB, ref *referenceSource) *decisionService {
 			var b []byte
 			var p calendarPage
 			if rows.Scan(&k, &b) == nil && json.Unmarshal(b, &p) == nil {
+				if k == blsCacheKey {
+					k = "bls"
+				}
 				s.pages[k] = p
 			}
 		}
@@ -210,8 +216,9 @@ func (s *decisionService) cycle(now time.Time) (map[string]string, map[string]ca
 	var wg sync.WaitGroup
 	var pages map[string]calendarPage
 	var br map[string]breadth
-	wg.Add(3)
+	wg.Add(4)
 	go func() { defer wg.Done(); s.refreshVIX(now) }()
+	go func() { defer wg.Done(); s.refreshMacro() }()
 	go func() { defer wg.Done(); pages = s.calendars(now) }()
 	go func() { defer wg.Done(); br = s.breadths(now) }()
 	refDone := s.reference.startIfDue(referenceRefresh)
@@ -252,7 +259,7 @@ func (s *decisionService) cycle(now time.Time) (map[string]string, map[string]ca
 	if err := pruneGuests(s.db, now); err != nil {
 		log.Printf("prune guest subscriptions: %v", err)
 	}
-	for _, q := range []string{"DELETE FROM decision_bars WHERE end<?", "DELETE FROM decision_days WHERE day<?", "DELETE FROM decision_signals WHERE day<?", "DELETE FROM decision_breadth WHERE asof<?", "DELETE FROM vix_spot WHERE asof<?", "DELETE FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND fetched<?"} {
+	for _, q := range []string{"DELETE FROM decision_bars WHERE end<?", "DELETE FROM decision_days WHERE day<?", "DELETE FROM decision_signals WHERE day<?", "DELETE FROM decision_breadth WHERE asof<?", "DELETE FROM vix_spot WHERE asof<?", "DELETE FROM decision_cache WHERE name LIKE 'calendar:earn:%' AND fetched<?", "DELETE FROM macro_spot WHERE asof<?", "DELETE FROM macro_baselines WHERE day<?"} {
 		if _, err := s.db.Exec(q, cut); err != nil {
 			log.Print(err)
 		}
@@ -274,9 +281,10 @@ func (s *decisionService) cycle(now time.Time) (map[string]string, map[string]ca
 		if e := s.db.QueryRow("SELECT body FROM reference_prices WHERE symbol=?", inst.Symbol).Scan(&raw); e == nil {
 			_ = json.Unmarshal(raw, &ref)
 		}
+		daily := dailyIndicatorSeries(ref.Bars, nil)
 		for _, d := range sortedDays(all[inst.Symbol]) {
 			bars := barsFor(all[inst.Symbol], d)
-			if err := s.recordDay(inst.Symbol, d, bars, ref, studies, pages, time.Now()); err != nil {
+			if err := s.recordDay(inst.Symbol, d, bars, ref, daily, studies, pages, time.Now()); err != nil {
 				issues[inst.Symbol] = "判断记录保存失败"
 				log.Print(err)
 				break
@@ -304,7 +312,7 @@ func (s *decisionService) breadthAt(sym string, cut int64) *breadth {
 	return &b
 }
 
-func (s *decisionService) recordDay(sym string, d int64, bars []decisionBar, ref referenceRow, studies map[string]map[int64]barFactors, pages map[string]calendarPage, now time.Time) error {
+func (s *decisionService) recordDay(sym string, d int64, bars []decisionBar, ref referenceRow, daily []indicatorPoint, studies map[string]map[int64]barFactors, pages map[string]calendarPage, now time.Time) error {
 	var stored dayDecision
 	var raw []byte
 	err := s.db.QueryRow("SELECT body FROM decision_days WHERE symbol=? AND day=?", sym, d).Scan(&raw)
@@ -326,19 +334,26 @@ func (s *decisionService) recordDay(sym string, d int64, bars []decisionBar, ref
 	if stored.PlanReady && stored.PriorClose > 0 {
 		prior = stored.PriorClose
 	}
-	if stored.PlanReady && stored.End == last.End && stored.BarCount == len(bars) && d < tradingDay(now) {
+	if stored.Structure != nil && stored.PlanReady && stored.End == last.End && stored.BarCount == len(bars) && d < tradingDay(now) {
 		return nil
 	}
+	var seed indicatorPoint
+	if i > 0 && len(daily) >= i {
+		seed = daily[i-1]
+	}
+	structure := sessionStructure(d, bars, before, seed)
 	r := dayDecision{Day: d, End: last.End, Price: last.Close, PriorClose: prior, BarCount: len(bars), Gapped: len(bars)*15 != closeSlot(last.End), Zones: stored.Zones, PlanReady: stored.PlanReady, Factors: pointEvidence(sym, last.End, studies)}
+	r.Structure = &structure[len(structure)-1]
 	if !r.PlanReady && len(before) > 0 && !zoneDataExpired(before[len(before)-1].Time, d) && (len(before) >= zoneLookback || len(analystZones.forDay(sym, d)) > 0) {
 		r.Zones = zonesFor(sym, before, d)
 		r.PlanReady = true
 	}
-	if !r.PlanReady && stored.End == last.End {
+	if !r.PlanReady && stored.Structure != nil && stored.End == last.End {
 		return nil
 	}
 	signals := zoneSignals(sym, bars, r.Zones, prior)
 	calendar := calendarFor(pages, sym, dayText(d), 0)
+	expiry := onOptionsExpiry(time.Unix(d, 0).UTC())
 	// Resolve contextual observations before entering SQLite's single-connection transaction.
 	for i := range signals {
 		a := &signals[i]
@@ -346,6 +361,10 @@ func (s *decisionService) recordDay(sym string, d int64, bars []decisionBar, ref
 		a.EventClass = eventClass(calendar)
 		a.VIX = s.vixAt(a.End)
 		a.Factors = pointEvidence(sym, a.End, studies)
+		slot := int((a.End - bars[0].End) / quarter)
+		a.Structure = &structure[slot]
+		a.TermRatio, _ = s.termRatioAt(a.End, 45*60)
+		a.OpEx = &expiry
 		a.Sample = "历史回算"
 		age := now.Unix() - a.End
 		if age >= 0 && age <= 30*60 && a.End >= stored.End && a.End == last.End {
@@ -392,9 +411,18 @@ func (s *decisionService) recordDay(sym string, d int64, bars []decisionBar, ref
 	})
 }
 
+func reportCut(day int64, now time.Time) int64 {
+	if day == 0 {
+		return now.Unix()
+	}
+	d := time.Unix(day, 0).UTC()
+	open := time.Date(d.Year(), d.Month(), d.Day(), 9, 30, 0, 0, eastern)
+	return min(now.Unix(), open.Add(time.Duration(sessionMinutes(open.Unix()))*time.Minute).Unix())
+}
+
 func (s *decisionService) report(sym string, day int64, sample, segment string, now time.Time) (decisionReport, error) {
 	s.kick()
-	cut := now.Unix()
+	cut := reportCut(day, now)
 	today := dayText(tradingDay(now))
 	days := 6
 	s.mu.RLock()
@@ -405,8 +433,6 @@ func (s *decisionService) report(sym string, day int64, sample, segment string, 
 	var err error
 	if day > 0 {
 		today = dayText(day)
-		d, _ := time.ParseInLocation(time.DateOnly, today, eastern)
-		cut = min(cut, d.Add(16*time.Hour).Unix())
 		days = 0
 		err = s.db.QueryRow("SELECT body FROM decision_days WHERE symbol=? AND day=?", sym, day).Scan(&body)
 	} else {
@@ -421,12 +447,8 @@ func (s *decisionService) report(sym string, day int64, sample, segment string, 
 		return r, err
 	}
 	r.Calendar = calendarFor(pages, sym, today, days)
-	vixCut := cut
-	if day > 0 {
-		date, _ := time.ParseInLocation(time.DateOnly, today, eastern)
-		vixCut = min(cut, date.Add(time.Duration(570+sessionMinutes(date.Unix()))*time.Minute).Unix())
-	}
-	r.VIX = s.vixAt(vixCut)
+	r.VIX = s.vixAt(cut)
+	r.Macro = s.macroAt(sym, cut)
 	r.Breadth = s.breadthAt(sym, cut)
 	if r.Breadth != nil && day > 0 && dayOf(r.Breadth.AsOf) != day {
 		r.Breadth = nil

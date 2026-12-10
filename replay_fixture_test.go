@@ -70,7 +70,7 @@ func demoClose(s Instrument, i, k int) float64 {
 func barAt(s Instrument, i, k int) Bar {
 	o, c := demoClose(s, i, k-1), demoClose(s, i, k)
 	wick := fixtureBase[s.Symbol] * (.00055 + .00035*math.Abs(math.Sin(float64(k+i)*1.31)))
-	return Bar{openTime + int64(k)*300, o, money(math.Max(o, c) + wick), money(math.Min(o, c) - wick*.9), c}
+	return Bar{Time: openTime + int64(k)*300, Open: o, High: money(math.Max(o, c) + wick), Low: money(math.Min(o, c) - wick*.9), Close: c}
 }
 func eventTime(k int) int64 { return openTime + int64(k+1)*300 }
 

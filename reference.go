@@ -19,7 +19,7 @@ const referenceEndpoint = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/n
 const referenceRefresh = 5 * time.Minute
 const manualReferenceRefresh = 15 * time.Second
 const referenceChartBars = 120
-const referenceHistoryBars = referenceChartBars + 120
+const referenceHistoryBars = 250
 
 type referenceRow struct {
 	Symbol, Name, Group  string
@@ -201,7 +201,17 @@ func decodeReference(inst Instrument, code string, r io.Reader) (referenceRow, e
 		if n := len(row.Bars); n > 0 && row.Bars[n-1].Time >= date.Unix() {
 			continue
 		}
-		row.Bars = append(row.Bars, Bar{Time: date.Unix(), Open: o, High: h, Low: l, Close: c})
+		bar := Bar{Time: date.Unix(), Open: o, High: h, Low: l, Close: c}
+		if len(record) > 5 {
+			var volume string
+			if json.Unmarshal(record[5], &volume) != nil {
+				volume = string(record[5])
+			}
+			if v, ok := positive(volume); ok {
+				bar.Volume = ptr(v)
+			}
+		}
+		row.Bars = append(row.Bars, bar)
 	}
 	// The dated quote can arrive before today's candle in the daily history.
 	// Use the regular-session OHLC fields from that same quote, including its
@@ -215,6 +225,7 @@ func decodeReference(inst Instrument, code string, r io.Reader) (referenceRow, e
 		if n == 0 || row.Bars[n-1].Time < bar.Time {
 			row.Bars = append(row.Bars, bar)
 		} else if last := row.Bars[n-1]; last.Time == bar.Time && h >= last.High && l <= last.Low {
+			bar.Volume = last.Volume
 			row.Bars[n-1] = bar
 		}
 	}

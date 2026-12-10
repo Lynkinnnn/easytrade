@@ -186,10 +186,10 @@ func TestDecisionSubscriptionAndHistory(t *testing.T) {
 	d := dayOf(end)
 	ref := referenceRow{Bars: []Bar{{Time: d - 86400, Close: 413.73}, {Time: d, Close: 999}}}
 	bars := []decisionBar{intradayBar(end, 412, 425, 421), intradayBar(end+quarter, 420, 470, 466)}
-	if err = s.recordDay("TSLA", d, bars, ref, nil, nil, time.Unix(end+quarter+18*60, 0)); err != nil {
+	if err = s.recordDay("TSLA", d, bars, ref, nil, nil, nil, time.Unix(end+quarter+18*60, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.recordDay("TSLA", d, bars, ref, nil, nil, time.Unix(end+quarter+19*60, 0)); err != nil {
+	if err = s.recordDay("TSLA", d, bars, ref, nil, nil, nil, time.Unix(end+quarter+19*60, 0)); err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []int{1, 0} {
@@ -199,6 +199,12 @@ func TestDecisionSubscriptionAndHistory(t *testing.T) {
 		}
 		if want == 1 && (inbox.Alerts[0].Decision == nil || inbox.Alerts[0].Kind != "breakout" || inbox.Alerts[0].Decision.Sample != "运行记录") {
 			t.Fatal(inbox)
+		}
+		if want == 1 {
+			snapshot := inbox.Alerts[0].Decision
+			if snapshot.Quality == nil || snapshot.Structure == nil || snapshot.OpEx == nil {
+				t.Fatal("missing snapshot factors", snapshot)
+			}
 		}
 	}
 	report, e := s.report("TSLA", d, "", "", time.Unix(end+3*quarter, 0))
@@ -216,7 +222,9 @@ func TestDecisionCalendar(t *testing.T) {
 	if e != nil || len(p.Events) != 1 || p.Events[0].TimeET != "08:30" {
 		t.Fatal(p, e)
 	}
+	p.From = "2026-12-01"
 	pages := map[string]calendarPage{"bls": p, "fed": {From: "2026-01-01", Through: "2026-12-31"}}
+	pages[allEarningsPrefix+"2026-12-04"] = calendarPage{From: "2026-12-04", Through: "2026-12-04"}
 	if c := calendarFor(pages, "QQQ", "2026-12-04", 0); eventClass(c) != "事件日" || len(c.Missing) != 0 {
 		t.Fatal(c)
 	}

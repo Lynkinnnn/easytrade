@@ -1,9 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { price, request, sessionDate, zoneEventLabel, zoneRange } from './model'
+import {
+  price,
+  request,
+  sessionDate,
+  trendLabel,
+  zoneEventLabel,
+  zoneRange,
+} from './model'
+import FactorScores from './FactorScores.vue'
 import {
   asET,
   diffPP,
+  fractionPct,
+  signedPct,
+  termLabel,
   vixRegime,
   vixTime,
   type DecisionReport,
@@ -21,7 +32,7 @@ const report = ref<DecisionReport>(),
   segment = ref('')
 const retry = ref(0)
 watch(
-  () => [props.symbol, props.day, sample.value, segment.value],
+  () => [props.symbol, props.day],
   () => {
     report.value = undefined
     error.value = ''
@@ -72,8 +83,32 @@ watch(
   { immediate: true },
 )
 const f = computed(() => report.value?.Day?.Factors)
+const structure = computed(() => report.value?.Day?.Structure)
+const macro = computed(() => report.value?.Macro)
+const macroNames: Record<string, string> = {
+  '^TNX': '美国 10 年期收益率',
+  '^VIX3M': 'VIX3M',
+  '^VXN': '纳指波动率 VXN',
+  IWM: 'IWM · 小盘股',
+  HYG: 'HYG · 高收益债',
+  'BTC-USD': 'BTC 现货',
+}
+const macroCards = computed(() =>
+  Object.entries(macroNames)
+    .filter(([symbol]) => symbol !== 'BTC-USD' || props.symbol === 'MSTR')
+    .map(([symbol, name]) => ({
+      symbol,
+      name,
+      q: macro.value?.Quotes.find((q) => q.Symbol === symbol),
+    })),
+)
+const pair = (high?: number | null, low?: number | null) =>
+  high == null || low == null ? '—' : price(high) + ' / ' + price(low)
 const vwapPosition = computed(() => {
   if (f.value?.Close == null || f.value.VWAP == null) return ''
+  const bands = f.value.VWAPBands
+  if (bands && f.value.Close > bands.Upper2) return '高于 +2σ'
+  if (bands && f.value.Close < bands.Lower2) return '低于 −2σ'
   if (f.value.Close > f.value.VWAP) return '收盘高于均价'
   if (f.value.Close < f.value.VWAP) return '收盘低于均价'
   return '收盘等于均价'
@@ -171,6 +206,111 @@ const rate = (n: number, total: number) =>
         {{ report.Issue }}，已标注最近数据时间。
       </p>
       <template v-if="view === 'evidence'">
+        <div class="block">
+          <h3>宏观与跨资产</h3>
+          <div class="metrics">
+            <div>
+              <span>VIX / VIX3M</span>
+              <strong>{{
+                macro?.TermRatio == null
+                  ? '—'
+                  : macro.TermRatio.toFixed(2) +
+                    ' · ' +
+                    termLabel(macro.TermRatio)
+              }}</strong>
+              <small v-if="macro?.TermAsOf"
+                >{{ asET(macro.TermAsOf) }} ET · 延时</small
+              >
+              <small v-else>等待可对齐报价</small>
+            </div>
+            <div v-for="{ symbol: key, name, q } in macroCards" :key="key">
+              <span>{{ name }}</span>
+              <strong>{{
+                q ? price(q.Value) + (key === '^TNX' ? '%' : '') : '—'
+              }}</strong>
+              <small v-if="q">
+                {{ key === 'BTC-USD' ? '滚动 24 小时' : '较前收' }}
+                {{
+                  key === '^TNX'
+                    ? q.Change == null
+                      ? '—'
+                      : (q.Change > 0 ? '+' : '') + q.Change.toFixed(1) + ' bp'
+                    : signedPct(q.Change)
+                }}
+              </small>
+              <small v-if="q && (key === 'IWM' || key === 'HYG')"
+                >相对 SPY {{ diffPP(q.RelativeSPY) }}</small
+              >
+              <small v-if="q">{{ asET(q.AsOf) }} ET · 延时</small>
+              <small v-else>暂无留存报价</small>
+            </div>
+          </div>
+          <details>
+            <summary>跨资产计算口径</summary>
+            <p>
+              Yahoo Finance 延时行情。VIX 与 VIX3M
+              对齐到同一美东交易日、相差不超过 15 分钟。比值大于 1.0
+              为倒挂，小于 0.9 为正常升水。IWM 和 HYG 用各自较前收的涨跌幅减 SPY
+              同时段涨跌幅。BTC 比较近 24 小时的现货价格。
+            </p>
+          </details>
+        </div>
+        <div v-if="structure" class="block">
+          <h3>日内结构位</h3>
+          <div class="metrics">
+            <div>
+              <span>前日高 / 低 · PDH / PDL</span
+              ><strong>{{ pair(structure.PDH, structure.PDL) }}</strong>
+            </div>
+            <div>
+              <span>上周高 / 低</span
+              ><strong>{{
+                pair(structure.WeekHigh, structure.WeekLow)
+              }}</strong>
+            </div>
+            <div>
+              <span>开盘 15 分钟高 / 低</span
+              ><strong>{{
+                pair(structure.ORB15High, structure.ORB15Low)
+              }}</strong>
+            </div>
+            <div>
+              <span>开盘 30 分钟高 / 低</span
+              ><strong>{{
+                pair(structure.ORB30High, structure.ORB30Low)
+              }}</strong>
+            </div>
+            <div>
+              <span>开盘跳空</span
+              ><strong>{{ signedPct(structure.GapPct) }}</strong>
+              <small
+                >{{
+                  structure.GapATR == null
+                    ? '—'
+                    : structure.GapATR.toFixed(2) + '× ATR'
+                }}
+                ·
+                {{
+                  structure.GapPct === 0
+                    ? '平开'
+                    : structure.GapFilled == null
+                      ? '回补状态待核'
+                      : structure.GapFilled
+                        ? '已回补'
+                        : '尚未回补'
+                }}</small
+              >
+            </div>
+            <div>
+              <span>日内波幅 / ATR14</span
+              ><strong>{{ fractionPct(structure.RangeATR) }}</strong>
+              <small
+                v-if="structure.RangeATR != null && structure.RangeATR >= 1"
+                >已达前日 ATR，观察突破后能否维持</small
+              >
+            </div>
+          </div>
+        </div>
         <div v-if="f" class="metrics">
           <div>
             <span>同一时段量比</span
@@ -188,6 +328,19 @@ const rate = (n: number, total: number) =>
               }}<template v-if="vwapPosition">
                 · {{ vwapPosition }}</template
               ></small
+            >
+            <small v-if="f.VWAPPct != null"
+              >{{ f.VolumeSymbol }} 收盘偏离 {{ signedPct(f.VWAPPct) }}</small
+            >
+            <small v-if="f.VWAPBands"
+              >±1σ {{ price(f.VWAPBands.Lower1) }}–{{
+                price(f.VWAPBands.Upper1)
+              }}</small
+            >
+            <small v-if="f.VWAPBands"
+              >±2σ {{ price(f.VWAPBands.Lower2) }}–{{
+                price(f.VWAPBands.Upper2)
+              }}</small
             >
           </div>
           <div>
@@ -282,6 +435,22 @@ const rate = (n: number, total: number) =>
               该信号的 VIX 参考值 {{ price(s.VIX.Value) }} ·
               {{ vixRegime(s.VIX) }} · {{ vixTime(s.VIX) }}
             </p>
+            <p v-if="s.Quality">
+              触发 K 线 · CLV {{ fractionPct(s.Quality.CLV) }} · 上影
+              {{ fractionPct(s.Quality.UpperWick) }} · 下影
+              {{ fractionPct(s.Quality.LowerWick) }}
+            </p>
+            <p v-if="s.Structure || s.TermRatio != null || s.OpEx != null">
+              <template v-if="s.Structure?.Trend"
+                >{{ trendLabel[s.Structure.Trend] }} ·
+              </template>
+              波幅 / ATR {{ fractionPct(s.Structure?.RangeATR) }}
+              <template v-if="s.TermRatio != null">
+                · VIX / VIX3M {{ s.TermRatio.toFixed(2) }}
+                {{ termLabel(s.TermRatio) }}</template
+              >
+              <template v-if="s.OpEx"> · OpEx / 四巫日</template>
+            </p>
           </details>
           <details>
             <summary>如何确认支撑与突破</summary>
@@ -295,13 +464,23 @@ const rate = (n: number, total: number) =>
             <p>
               同一区间每种信号每天最多一次。近期分钟线会等待数据源更新并复核；时间显示该根线的收盘时刻。
             </p>
+            <p>
+              缺口回补指价格重新触及前收。日内波幅使用开盘至当前的高低差与前一日
+              ATR14 比较。VWAP 波动带以各根 15
+              分钟线的成交额除以成交量得到均价，再按成交量加权计算标准差。CLV
+              以最低价为 0%、最高价为 100%。
+            </p>
           </details>
         </div>
         <div class="block">
           <h3>{{ day ? '当日重大事件' : '未来 7 天重大事件' }}</h3>
           <ul v-if="report.Calendar.Events.length">
             <li v-for="e in report.Calendar.Events" :key="e.Date + e.Name">
-              <time>{{ e.Date }} · {{ e.TimeET }} ET</time> <b>{{ e.Name }}</b>
+              <time
+                >{{ e.Date }} · {{ e.TimeET
+                }}{{ e.TimeET.includes(':') ? ' ET' : '' }}</time
+              >
+              <b>{{ e.Name }}</b>
               <a :href="e.URL" target="_blank" rel="noopener noreferrer">{{
                 e.Source
               }}</a>
@@ -318,14 +497,14 @@ const rate = (n: number, total: number) =>
       <template v-else>
         <div class="filters">
           <label
-            >样本<select v-model="sample">
+            >样本<select v-model="sample" aria-label="样本">
               <option value="">全部样本</option>
               <option>运行记录</option>
               <option>历史回算</option>
             </select></label
           >
           <label
-            >交易环境<select v-model="segment">
+            >交易环境<select v-model="segment" aria-label="交易环境">
               <option value="">全部交易日</option>
               <option>事件日</option>
               <option>无已知事件</option>
@@ -333,44 +512,55 @@ const rate = (n: number, total: number) =>
             </select></label
           >
         </div>
-        <p class="quiet">
-          保留最近 90 天。按信号收盘价比较之后连续 4 根 15
-          分钟线，交易日内不足一小时的样本单列。
-        </p>
-        <p class="quiet">
-          回落比例只统计收盘已到达或超过上沿的信号。漏掉上涨的比例只统计触及后一小时内曾上涨至少
-          1% 的样本。
-        </p>
-        <div class="score-grid">
-          <article v-for="s in report.Scores" :key="s.Rule">
-            <h3>{{ s.Rule }}</h3>
-            <b>{{ s.Complete }} 个完整样本</b>
-            <dl>
-              <dt>收盘跌破下沿</dt>
-              <dd>{{ rate(s.Lost, s.Complete) }}</dd>
-              <dt>站上上沿后回落</dt>
-              <dd>{{ rate(s.FalseBreak, s.FalseBase) }}</dd>
-              <dt>平均最大不利波动</dt>
-              <dd>{{ s.Complete ? s.Adverse.toFixed(2) + '%' : '—' }}</dd>
-              <template v-if="s.Rule === '首次触及'"
-                ><dt>涨幅达 1% 且一小时未确认</dt>
-                <dd>{{ rate(s.Missed, s.MissBase) }}</dd></template
+        <FactorScores
+          :symbol="symbol"
+          :day="day"
+          :revision="revision"
+          :sample="sample"
+          :segment="segment"
+          @expired="emit('expired')"
+        />
+        <details>
+          <summary>当前标的 · 原有提醒口径</summary>
+          <p class="quiet">
+            保留最近 90 天。按信号收盘价比较之后连续 4 根 15
+            分钟线，交易日内不足一小时的样本单列。
+          </p>
+          <p class="quiet">
+            回落比例只统计收盘已到达或超过上沿的信号。漏掉上涨的比例只统计触及后一小时内曾上涨至少
+            1% 的样本。
+          </p>
+          <div class="score-grid">
+            <article v-for="s in report.Scores" :key="s.Rule">
+              <h3>{{ s.Rule }}</h3>
+              <b>{{ s.Complete }} 个完整样本</b>
+              <dl>
+                <dt>收盘跌破下沿</dt>
+                <dd>{{ rate(s.Lost, s.Complete) }}</dd>
+                <dt>站上上沿后回落</dt>
+                <dd>{{ rate(s.FalseBreak, s.FalseBase) }}</dd>
+                <dt>平均最大不利波动</dt>
+                <dd>{{ s.Complete ? s.Adverse.toFixed(2) + '%' : '—' }}</dd>
+                <template v-if="s.Rule === '首次触及'"
+                  ><dt>涨幅达 1% 且一小时未确认</dt>
+                  <dd>{{ rate(s.Missed, s.MissBase) }}</dd></template
+                >
+                <template v-else
+                  ><dt>平均确认等待</dt>
+                  <dd>{{ s.Paired ? s.Wait.toFixed(0) + ' 分钟' : '—' }}</dd>
+                  <dt>较触及价平均变化</dt>
+                  <dd>
+                    {{ s.Paired ? s.Cost.toFixed(2) + '%' : '—' }}
+                  </dd></template
+                >
+              </dl>
+              <small
+                >总计 {{ s.Total }} · 待观察 {{ s.Pending }} · 数据不足
+                {{ s.Incomplete }}</small
               >
-              <template v-else
-                ><dt>平均确认等待</dt>
-                <dd>{{ s.Paired ? s.Wait.toFixed(0) + ' 分钟' : '—' }}</dd>
-                <dt>较触及价平均变化</dt>
-                <dd>
-                  {{ s.Paired ? s.Cost.toFixed(2) + '%' : '—' }}
-                </dd></template
-              >
-            </dl>
-            <small
-              >总计 {{ s.Total }} · 待观察 {{ s.Pending }} · 数据不足
-              {{ s.Incomplete }}</small
-            >
-          </article>
-        </div>
+            </article>
+          </div>
+        </details>
       </template>
     </template>
   </section>

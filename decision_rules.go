@@ -12,8 +12,12 @@ type decisionSignal struct {
 	Zone                                   priceZone
 	Factors                                evidence
 	Events                                 []marketEvent
-	Breadth                                *breadth    `json:",omitempty"`
-	VIX                                    *vixReading `json:",omitempty"`
+	Breadth                                *breadth          `json:",omitempty"`
+	VIX                                    *vixReading       `json:",omitempty"`
+	Structure                              *structureReading `json:",omitempty"`
+	Quality                                *candleQuality    `json:",omitempty"`
+	TermRatio                              *float64          `json:",omitempty"`
+	OpEx                                   *bool             `json:",omitempty"`
 	Target, RewardRisk                     *float64
 }
 
@@ -48,7 +52,7 @@ func zoneSignals(symbol string, bars []decisionBar, zones []priceZone, prior flo
 				break
 			}
 			emit := func(kind string) {
-				sig := decisionSignal{Symbol: symbol, Day: dayOf(b.End), End: b.End, Touch: touch, Zone: z, Side: side, Price: b.Close, Kind: kind}
+				sig := decisionSignal{Symbol: symbol, Day: dayOf(b.End), End: b.End, Touch: touch, Zone: z, Side: side, Price: b.Close, Kind: kind, Quality: qualityOf(b)}
 				if b.Close > z.Low {
 					for _, other := range zones {
 						if other.Low > b.Close && (sig.Target == nil || other.Low < *sig.Target) {

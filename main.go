@@ -148,7 +148,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 			return problem{403, "请先设置账号密码"}
 		}
 	}
-	if (path == "/api/decisions" || path == "/api/intraday") && r.Method == http.MethodGet {
+	if (path == "/api/decisions" || path == "/api/intraday" || path == "/api/decision-scores") && r.Method == http.MethodGet {
 		q := r.URL.Query()
 		sym := q.Get("symbol")
 		if _, _, ok := instrument(sym); !ok {
@@ -163,6 +163,18 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		}
 		if path == "/api/intraday" {
 			result, err := s.decisions.chart(sym, day, time.Now())
+			if err != nil {
+				return err
+			}
+			jsonOut(w, result)
+			return nil
+		}
+		if path == "/api/decision-scores" {
+			filters, err := scoreFiltersFrom(q)
+			if err != nil {
+				return err
+			}
+			result, err := s.decisions.scores(sym, reportCut(day, time.Now()), filters)
 			if err != nil {
 				return err
 			}
@@ -217,7 +229,18 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) error {
 		for i, b := range bars {
 			if b.Time == day {
 				if path == "/api/indicators" {
-					jsonOut(w, indicatorSeries(bars[:i+1]))
+					benchmarks := make(map[string][]Bar)
+					for _, bench := range []string{"QQQ", "SPY"} {
+						if bench == symbol {
+							continue
+						}
+						var raw []byte
+						var peer referenceRow
+						if s.db.QueryRow("SELECT body FROM reference_prices WHERE symbol=?", bench).Scan(&raw) == nil && json.Unmarshal(raw, &peer) == nil {
+							benchmarks[bench] = closedHistory(peer)
+						}
+					}
+					jsonOut(w, dailyIndicatorSeries(bars[:i+1], benchmarks))
 				} else {
 					jsonOut(w, zonesFor(symbol, bars[:i], day))
 				}

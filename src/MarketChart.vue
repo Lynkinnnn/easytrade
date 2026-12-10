@@ -58,8 +58,11 @@ const loading = ref(false)
 const issue = ref('')
 const retry = ref(0)
 const showEMA = ref(true)
+const showEMA50 = ref(false)
+const showSMA200 = ref(false)
 const showVWAP = ref(true)
 const showVolume = ref(true)
+const showDailyVolume = ref(false)
 const showMACD = ref(true)
 const hasVWAP = computed(() => candles.value.some((b) => b.VWAP != null))
 const hasVolume = computed(() => candles.value.some((b) => b.Volume != null))
@@ -116,6 +119,7 @@ watch(
 const el = ref<HTMLElement>()
 let chart: IChartApi, series: ISeriesApi<'Candlestick'>
 let emaLine: ISeriesApi<'Line'>, vwapLine: ISeriesApi<'Line'>
+let ema50Line: ISeriesApi<'Line'>, sma200Line: ISeriesApi<'Line'>
 let markers: ReturnType<typeof createSeriesMarkers<Time>>
 let volume: ISeriesApi<'Histogram'> | undefined
 let macd:
@@ -192,31 +196,44 @@ const formatVolume = new Intl.NumberFormat('zh-CN', {
 const hasEMA = computed(() =>
   candles.value.some((b) => byTime.value.get(b.Time)?.EMA20 != null),
 )
+const hasEMA50 = computed(() =>
+  candles.value.some((b) => byTime.value.get(b.Time)?.EMA50 != null),
+)
+const hasSMA200 = computed(() =>
+  candles.value.some((b) => byTime.value.get(b.Time)?.SMA200 != null),
+)
 const dailyWarmupVisible = computed(() => {
   if (intraday.value) return false
   const firstCandle = candles.value[0]
   const first = firstCandle && byTime.value.get(firstCandle.Time)
-  return !!first && (
-    (showEMA.value && first.EMA20 == null) ||
-    (showMACD.value && first.Histogram == null)
+  return (
+    !!first &&
+    ((showEMA.value && first.EMA20 == null) ||
+      (showEMA50.value && first.EMA50 == null) ||
+      (showSMA200.value && first.SMA200 == null) ||
+      (showMACD.value && first.Histogram == null))
   )
 })
 const showMACDPane = computed(
   () => showMACD.value && indicators.value.length > 0,
 )
 const showVolumePane = computed(
-  () => intraday.value && showVolume.value && hasVolume.value,
+  () =>
+    hasVolume.value &&
+    (intraday.value ? showVolume.value : showDailyVolume.value),
 )
 let fittedKey = ''
 function renderStudies() {
-  emaLine.setData(
-    showEMA.value
+  const studyData = (on: boolean, field: 'EMA20' | 'EMA50' | 'SMA200') =>
+    on
       ? candles.value.map((b) => ({
           time: b.Time as UTCTimestamp,
-          value: byTime.value.get(b.Time)?.EMA20 ?? undefined,
+          value: byTime.value.get(b.Time)?.[field] ?? undefined,
         }))
-      : [],
-  )
+      : []
+  emaLine.setData(studyData(showEMA.value, 'EMA20'))
+  ema50Line.setData(studyData(!intraday.value && showEMA50.value, 'EMA50'))
+  sma200Line.setData(studyData(!intraday.value && showSMA200.value, 'SMA200'))
   vwapLine.setData(
     intraday.value && showVWAP.value
       ? candles.value.map((b) => ({
@@ -380,6 +397,16 @@ onMounted(() => {
     color: '#2569a4',
     lineWidth: 2,
   })
+  ema50Line = chart.addSeries(LineSeries, {
+    ...lineOptions,
+    color: '#b86b2c',
+    lineWidth: 2,
+  })
+  sma200Line = chart.addSeries(LineSeries, {
+    ...lineOptions,
+    color: '#8f3d64',
+    lineWidth: 2,
+  })
   markers = createSeriesMarkers(series)
   function visibleBands() {
     return zones.value.flatMap((z) => {
@@ -463,8 +490,11 @@ watch(
     zones.value,
     plottedMarkers.value,
     showEMA.value,
+    showEMA50.value,
+    showSMA200.value,
     showVWAP.value,
     showVolume.value,
+    showDailyVolume.value,
     showMACD.value,
   ],
   render,
@@ -508,12 +538,33 @@ onBeforeUnmount(() => {
             :disabled="!hasVWAP"
           />VWAP</label
         >
+        <label v-if="!intraday"
+          ><input
+            type="checkbox"
+            v-model="showEMA50"
+            :disabled="!hasEMA50"
+          />EMA50</label
+        >
+        <label v-if="!intraday"
+          ><input
+            type="checkbox"
+            v-model="showSMA200"
+            :disabled="!hasSMA200"
+          />SMA200</label
+        >
         <label v-if="intraday"
           ><input
             type="checkbox"
             v-model="showVolume"
             :disabled="!hasVolume"
           />成交量</label
+        >
+        <label v-else
+          ><input
+            type="checkbox"
+            v-model="showDailyVolume"
+            :disabled="!hasVolume"
+          />日线成交量</label
         >
         <label
           ><input
@@ -541,7 +592,9 @@ onBeforeUnmount(() => {
       <template v-if="day"> · 截至 {{ sessionDate(day) }}</template>
       <template v-if="cached"> · 本地缓存</template>
       <template v-if="zones.length"> · 观察区间</template>
-      <template v-if="dailyWarmupVisible"> · 指标从历史样本足够的日期开始</template>
+      <template v-if="dailyWarmupVisible">
+        · 指标从历史样本足够的日期开始</template
+      >
     </p>
     <p v-if="intraday && issue" class="chart-note" role="status">
       {{ issue }} <button type="button" @click="retry++">重试</button>
@@ -571,6 +624,12 @@ onBeforeUnmount(() => {
       >
       <span v-if="intraday && showVWAP && hasVWAP" class="vwap"
         >VWAP <b>{{ candle.VWAP?.toFixed(2) ?? '—' }}</b></span
+      >
+      <span v-if="!intraday && showEMA50 && hasEMA50" class="ema50"
+        >EMA50 <b>{{ indicator?.EMA50?.toFixed(2) ?? '—' }}</b></span
+      >
+      <span v-if="!intraday && showSMA200 && hasSMA200" class="sma200"
+        >SMA200 <b>{{ indicator?.SMA200?.toFixed(2) ?? '—' }}</b></span
       >
       <span v-if="showVolumePane"
         >成交量
@@ -727,6 +786,8 @@ onBeforeUnmount(() => {
 .dif::before,
 .dea::before,
 .chart-readout .ema::before,
+.chart-readout .ema50::before,
+.chart-readout .sma200::before,
 .chart-readout .vwap::before {
   content: '';
   display: inline-block;
@@ -739,6 +800,12 @@ onBeforeUnmount(() => {
 }
 .chart-readout .ema::before {
   border-color: #7756a8;
+}
+.chart-readout .ema50::before {
+  border-color: #b86b2c;
+}
+.chart-readout .sma200::before {
+  border-color: #8f3d64;
 }
 .chart-readout .vwap::before {
   border-color: #2569a4;

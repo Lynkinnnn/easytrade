@@ -4,6 +4,7 @@ export type Bar = {
   High: number
   Low: number
   Close: number
+  Volume?: number | null
 }
 export type User = { ID: number; Name: string; Role: string; Username?: string; NeedsSetup?: boolean }
 export type PriceZone = {
@@ -36,8 +37,21 @@ export type IndicatorPoint = {
   DEA: number | null
   Histogram: number | null
   RSI: number | null
+  EMA50?: number
+  SMA50?: number
+  SMA200?: number
+  RVOL20?: number
+  ATR14?: number
+  ATRPercentile?: number
+  Trend?: 'bull' | 'bear' | 'mixed'
+  Relative?: { Benchmark: string; RS5: number | null; RS20: number | null }[]
   Cross?: 'up' | 'down'
   Bias: keyof typeof biasLabel
+}
+export const trendLabel = {
+  bull: '多头排列',
+  bear: '空头排列',
+  mixed: '震荡 / 混合排列',
 }
 export type ZoneEvent = 'enter' | 'above' | 'below' | 'touch15' | 'reclaim' | 'support_lost' | 'breakout' | 'retest' | 'break_failed'
 export const zoneEventLabel: Record<ZoneEvent, string> = {
